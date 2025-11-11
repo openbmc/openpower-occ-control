@@ -34,6 +34,7 @@ test_sources = [
     '../powermode.cpp',
     '../utils.cpp',
     occ_sensor_hpp,
+    '../occ_poll_handler.cpp',
 ]
 
 tests = [
