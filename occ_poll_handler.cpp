@@ -741,6 +741,7 @@ void OccPollHandler::PushExttSensorsToDbus(uint16_t& index)
 
 } // end OCCC PushExttSensorsToDbus
 
+// Called once when the master OCC goes active. This means parms always changed.
 bool OccPollHandler::pollReadPcapBounds(uint32_t& capSoftMin,
                                         uint32_t& capHardMin, uint32_t& capMax)
 {
@@ -858,6 +859,7 @@ void OccPollHandler::HandlePollAction()
     return;
 } // end Kernel HandlePollAction
 
+// Called once when the master OCC goes active. This means parms always changed.
 bool OccPollHandler::pollReadPcapBounds(uint32_t& capSoftMin,
                                         uint32_t& capHardMin, uint32_t& capMax)
 {
