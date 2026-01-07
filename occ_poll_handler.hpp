@@ -32,6 +32,9 @@ constexpr auto EXTN_LABEL_PWRM = 0x5057524d;
 constexpr auto EXTN_LABEL_PWRP = 0x50575250;
 constexpr auto EXTN_LABEL_ERRH = 0x45525248;
 
+constexpr auto SID_TYPE_CORE = 0xC0;
+constexpr auto SID_TYPE_DIMM = 0xD0;
+
 /** @class OccPollHandler
  *  @brief Implements POLLing OCCs
  */
@@ -88,7 +91,11 @@ class OccPollHandler
         VRMVdd = 6,
         PMIC = 7,
         memCtlrExSensor = 8,
-        processorIoRing = 9
+        processorIoRing = 9,
+        processorMMA = 10, // Matrix Multiply Accelerator
+        max = 11,
+        MAX_FRU_TYPES,
+        FRU_UNAVAILABLE = 0xFF
     };
 
     /** @brief Get the sensor path and dvfs path.
@@ -97,12 +104,13 @@ class OccPollHandler
      *  @param[in] SensorID - Input Id of the Sensor.
      *  @param[in] fruTypeValue - Input fru type.
      *  @param[in] occInstance - Input Id of the OCC.
+     *  @param[in] isHottest - true if this is hottest of this fru type.
      *  @returns bool If Sensor Found
      */
-    bool BuildTempDbusPaths(std::string& sensorPath, std::string& dvfsTempPath,
-                            const uint32_t SensorID,
-                            const uint32_t fruTypeValue,
-                            const uint32_t occInstance);
+    bool BuildTempDbusPaths(
+        std::string& sensorPath, std::string& dvfsTempPath,
+        const uint32_t SensorID, const uint32_t fruTypeValue,
+        const uint32_t occInstance, const bool isHottest = false);
 
     /** @brief The dimm temperature sensor names map  used by */
     const std::map<uint32_t, std::string> dimmTempSensorName = {
