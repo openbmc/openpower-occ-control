@@ -27,7 +27,6 @@ constexpr auto FREQ_SENSOR_FORMAT_2 = 2;
 constexpr auto POWR_SENSOR_FORMAT_2 = 2;
 constexpr auto CAPS_SENSOR_FORMAT_3 = 3;
 constexpr auto EXTN_SENSOR_FORMAT_1 = 1;
-constexpr auto EXTT_SENSOR_FORMAT_10 = 10;
 
 /** @class OccPollAppHandler
  *  @brief Implements POLLing OCCs

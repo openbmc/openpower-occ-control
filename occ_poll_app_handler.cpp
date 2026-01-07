@@ -1,3 +1,5 @@
+#include "occ_poll_app_handler.hpp"
+
 #include "occ_command.hpp"
 #include "occ_dbus.hpp"
 #include "occ_poll_handler.hpp"
@@ -13,6 +15,12 @@ namespace occ
 
 using namespace phosphor::logging;
 using namespace std::literals::chrono_literals;
+
+inline uint32_t UINT32_GET(const uint8_t* i_ptr)
+{
+    return (((*(i_ptr + 0)) << 24) | ((*(i_ptr + 1)) << 16) |
+            ((*(i_ptr + 2)) << 8) | (*(i_ptr + 3)));
+}
 
 OccPollAppHandler::OccPollAppHandler(Status& status, unsigned int instance) :
     statusObject(status), occInstanceID(instance)
@@ -202,50 +210,76 @@ void OccPollAppHandler::PushTempSensorsToDbus(uint16_t& index)
 
     if (SensorFormat == TEMP_SENSOR_FORMAT_16)
     {
+        // Find hottest temperature for each fru type
+        struct fru_temp_t
+        {
+            uint32_t sensorId;
+            uint8_t temp;
+            uint8_t dvfsTemp;
+        };
+        struct fru_temp_t hottest[MAX_FRU_TYPES] = {{0, 0, 0}};
         for (uint16_t i = 0; i < NumberSensors; i++)
         {
             // Temp Sensor Record Data format for POLL
             //  SensorID:     4 byte
             //  fruTypeValue: 1 byte
             //  tempValue:    1 byte
+            //  throttleTemp: 1 byte
+            //  errorTemp:    1 byte
             //----------------------
-            uint32_t SensorID =
-                ((PollRspData[index]) << 24) |
-                ((PollRspData[index + 1]) << 16) |
-                ((PollRspData[index + 2]) << 8) | ((PollRspData[index + 3]));
-
-            uint32_t fruTypeValue = PollRspData[index + 4];
-
-            auto tempValue = PollRspData[index + 5];
-
-            std::string sensorPath = "";
-            std::string dvfsTempPath = "";
-            // if Dbus sensor found , and good FruType and value not 0, then
-            // continue
-            if ((BuildTempDbusPaths(sensorPath, dvfsTempPath, SensorID,
-                                    fruTypeValue, occInstanceID)))
+            const uint32_t SensorID = UINT32_GET(&PollRspData[index]);
+            const uint8_t fruTypeValue = PollRspData[index + 4];
+            if (fruTypeValue < MAX_FRU_TYPES)
             {
-                dbus::OccDBusSensors::getOccDBus().setValue(sensorPath,
-                                                            tempValue);
-                dbus::OccDBusSensors::getOccDBus().setOperationalStatus(
-                    sensorPath, !std::isnan(tempValue));
-                if (!dvfsTempPath.empty() &&
-                    !dbus::OccDBusSensors::getOccDBus().hasDvfsTemp(
-                        dvfsTempPath))
+                const uint8_t tempValue = PollRspData[index + 5];
+                const uint8_t dvfsValue = PollRspData[index + 6];
+                if (tempValue > hottest[fruTypeValue].temp)
                 {
-                    auto dvfsValue = PollRspData[index + 5];
-                    dbus::OccDBusSensors::getOccDBus().setDvfsTemp(dvfsTempPath,
-                                                                   dvfsValue);
+                    hottest[fruTypeValue].sensorId = SensorID;
+                    hottest[fruTypeValue].temp = tempValue;
+                    hottest[fruTypeValue].dvfsTemp = dvfsValue;
                 }
-                if (statusObject.existingSensors.find(sensorPath) ==
-                    statusObject.existingSensors.end())
+            }
+            else if (fruTypeValue != FRU_UNAVAILABLE)
+            {
+                if (TraceOncePollHeader)
                 {
-                    dbus::OccDBusSensors::getOccDBus().setChassisAssociation(
-                        sensorPath, {"all_sensors"});
+                    lg2::error(
+                        "PushTempSensorsToDbus: invalid FRU type in POLL response:{FRU}",
+                        "FRU", fruTypeValue);
+                    TraceOncePollHeader = false;
                 }
-                statusObject.existingSensors[sensorPath] = occInstanceID;
             }
             index += bytesPerSensor;
+        }
+
+        for (size_t fruType = 0; fruType < MAX_FRU_TYPES; fruType++)
+        {
+            if (hottest[fruType].sensorId != 0)
+            {
+                std::string sensorPath = "";
+                std::string dvfsTempPath = "";
+                // if Dbus sensor found and good FruType and value not 0, then
+                // update hottest temp on dbus
+                if ((BuildTempDbusPaths(sensorPath, dvfsTempPath,
+                                        hottest[fruType].sensorId, fruType,
+                                        occInstanceID, true)))
+                {
+                    dbus::OccDBusSensors::getOccDBus().setValue(
+                        sensorPath, hottest[fruType].temp);
+                    dbus::OccDBusSensors::getOccDBus().setOperationalStatus(
+                        sensorPath, !std::isnan(hottest[fruType].temp));
+                    if (!dvfsTempPath.empty() &&
+                        !dbus::OccDBusSensors::getOccDBus().hasDvfsTemp(
+                            dvfsTempPath))
+                    {
+                        dbus::OccDBusSensors::getOccDBus().setDvfsTemp(
+                            dvfsTempPath, hottest[fruType].dvfsTemp);
+                    }
+                    // Chassis Association will be set in EXTT section (since
+                    // that contains all sensors)
+                }
+            }
         }
     }
     else
@@ -477,16 +511,13 @@ void OccPollAppHandler::PushExtnSensorsToDbus(uint16_t& index)
             //  Value:     6 byte
             //                 PWRM and PWRP last 2 bytes.
             //----------------------
-            const uint32_t SensorName =
-                ((PollRspData[index]) << 24) |
-                ((PollRspData[index + 1]) << 16) |
-                ((PollRspData[index + 2]) << 8) | (PollRspData[index + 3]);
+            const uint32_t SensorID = UINT32_GET(&PollRspData[index]);
 
             bool push_power_to_dbus = false;
             std::string sensorPath = OCC_SENSORS_ROOT;
             uint32_t SensorValue = 0;
 
-            switch (SensorName)
+            switch (SensorID)
             {
                 case EXTN_LABEL_FMIN:
                     break;
@@ -577,22 +608,52 @@ void OccPollAppHandler::PushExttSensorsToDbus(uint16_t& index)
     uint8_t bytesPerSensor = PollRspData[index++];
     uint8_t NumberSensors = PollRspData[index++];
 
-    if (TraceOncePollSensor)
+    if (SensorFormat == 16)
     {
-        lg2::error(
-            "OccPollAppHandler::PushExttSensorsToDbus: unsuported format:{BYTE}",
-            "BYTE", lg2::hex, SensorFormat);
-        TraceOncePollSensor = false;
+        for (uint16_t i = 0; i < NumberSensors; i++)
+        {
+            // Extended Temp Sensor Record Data format for POLL
+            //  SensorID:  4 byte
+            //  FruType:   1 byte
+            //  Value:     1 byte
+            //----------------------
+            const uint32_t SensorID = UINT32_GET(&PollRspData[index]);
+            const auto fruType = PollRspData[index + 4];
+            const auto temperature = PollRspData[index + 5];
+
+            std::string sensorPath = "";
+            std::string dvfsTempPath = "";
+            // if Dbus sensor found, and good FruType and value not 0, then
+            // continue
+            if ((BuildTempDbusPaths(sensorPath, dvfsTempPath, SensorID, fruType,
+                                    occInstanceID)))
+            {
+                dbus::OccDBusSensors::getOccDBus().setValue(sensorPath,
+                                                            temperature);
+                dbus::OccDBusSensors::getOccDBus().setOperationalStatus(
+                    sensorPath, !std::isnan(temperature));
+                if (statusObject.existingSensors.find(sensorPath) ==
+                    statusObject.existingSensors.end())
+                {
+                    dbus::OccDBusSensors::getOccDBus().setChassisAssociation(
+                        sensorPath, {"all_sensors"});
+                }
+                statusObject.existingSensors[sensorPath] = occInstanceID;
+            }
+            index += bytesPerSensor;
+        }
     }
-
-    // Temp to jump over section until format data put in.
-    index += bytesPerSensor * NumberSensors;
-
-    // Extt PROPOSED Sensor Record Data format for POLL
-    //  SensorID:  4 byte
-    //  FruType:   1 byte
-    //  Value:     1 byte
-    //----------------------
+    else
+    {
+        if (TraceOncePollSensor)
+        {
+            lg2::error(
+                "OccPollAppHandler::PushExttSensorsToDbus: unsuported format:{BYTE}",
+                "BYTE", lg2::hex, SensorFormat);
+            TraceOncePollSensor = false;
+        }
+        index += bytesPerSensor * NumberSensors;
+    }
 
 } // end PushExttSensorsToDbus
 
