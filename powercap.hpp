@@ -164,8 +164,8 @@ class PowerCap : public CapLimitsInterface
     uint32_t getOccInput(uint32_t pcap, bool pcapEnabled);
 
     /** @brief Read the power cap bounds from sysfs and update DBus */
-    void updatePcapBounds(bool& parmsChanged,uint32_t& capSoftMin,
-                        uint32_t& capHardMin, uint32_t& capMax);
+    void updatePcapBounds(bool& parmsChanged, uint32_t& capSoftMin,
+                          uint32_t& capHardMin, uint32_t& capMax);
 
     /** @brief Link object to the master OCC for sending the cap */
     void setMasterOccObj(Status& masterStatusObj)
