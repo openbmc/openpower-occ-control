@@ -4,7 +4,6 @@
 
 #include "occ_errors.hpp"
 #include "occ_poll_handler.hpp"
-#include "occ_status.hpp"
 #include "utils.hpp"
 
 #include <chrono>
