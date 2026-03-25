@@ -355,26 +355,28 @@ void PowerCap::pcapChanged(sdbusplus::message_t& msg)
         // Ignore other properties
     }
 
-    // Validate the cap is within supported range
-    uint32_t capSoftMin, capHardMin, capMax;
-    persistedData.getCapLimits(capSoftMin, capHardMin, capMax);
-
-    if (((pcap > 0) && (pcap < capSoftMin)) || ((pcap == 0) && (pcapEnabled)))
+    if (changeFound)
     {
-        lg2::error(
-            "pcapChanged: Power cap of {CAP}W is lower than allowed (soft min:{SMIN}, min:{MIN}) - using soft min",
-            "CAP", pcap, "SMIN", capSoftMin, "MIN", capHardMin);
-        pcap = capSoftMin;
-        utils::setProperty(PCAP_PATH, PCAP_INTERFACE, POWER_CAP_PROP, pcap);
-    }
-    else if (pcap > capMax)
-    {
-        lg2::error(
-            "pcapChanged: Power cap of {CAP}W is higher than allowed (max:{MAX}) - using max",
-            "CAP", pcap, "MAX", capMax);
-        pcap = capMax;
-        utils::setProperty(PCAP_PATH, PCAP_INTERFACE, POWER_CAP_PROP, pcap);
-    }
+        // Validate the cap is within supported range and update DBUS
+        uint32_t capSoftMin, capHardMin, capMax;
+        persistedData.getCapLimits(capSoftMin, capHardMin, capMax);
+        if (((pcap > 0) && (pcap < capSoftMin)) ||
+            ((pcap == 0) && (pcapEnabled)))
+        {
+            lg2::error(
+                "pcapChanged: Power cap of {CAP}W is lower than allowed (soft min:{SMIN}, min:{MIN}) - using soft min",
+                "CAP", pcap, "SMIN", capSoftMin, "MIN", capHardMin);
+            pcap = capSoftMin;
+            utils::setProperty(PCAP_PATH, PCAP_INTERFACE, POWER_CAP_PROP, pcap);
+        }
+        else if (pcap > capMax)
+        {
+            lg2::error(
+                "pcapChanged: Power cap of {CAP}W is higher than allowed (max:{MAX}) - using max",
+                "CAP", pcap, "MAX", capMax);
+            pcap = capMax;
+            utils::setProperty(PCAP_PATH, PCAP_INTERFACE, POWER_CAP_PROP, pcap);
+        }
 
         lg2::info(
             "Power Cap Property Change (cap={CAP}W (input), enabled={ENABLE})",

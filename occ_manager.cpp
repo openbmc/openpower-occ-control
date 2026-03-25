@@ -1159,6 +1159,16 @@ void Manager::updatePcapBounds(bool& parmsChanged, uint32_t& capSoftMin,
 {
     if (pcap)
     {
+        for (auto& obj : statusObjects)
+        {
+            if (obj->isMasterOcc())
+            {
+                lg2::info("updatePcapBounds: setting OCC{INST} as pcap master",
+                          "INST", obj->getOccInstanceID());
+                pcap->setMasterOccObj(*obj);
+                break;
+            }
+        }
         pcap->updatePcapBounds(parmsChanged, capSoftMin, capHardMin, capMax);
     }
 }
