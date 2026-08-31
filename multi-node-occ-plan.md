@@ -200,7 +200,7 @@ already correct.
 
 ### Sub-Task 3 — Rename `Status` → `OccObject` and `occ_status` → `occ_object`
 
-**Status:** `[ ] pending`
+**Status:** `[x] complete`
 
 **Intent:** Rename the `Status` class to `OccObject` (parallel to `NodeObject`
 in the new hierarchy) and rename the source files from `occ_status.hpp/cpp` to
