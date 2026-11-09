@@ -96,7 +96,6 @@ class OccPollHandler
         max = 11,
         MAX_FRU_TYPES,
         FRU_UNAVAILABLE = 0xFF
-
     };
 
     /** @brief Get the sensor path, dvfs path, and tcontrol path.
