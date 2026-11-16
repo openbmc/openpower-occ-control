@@ -9,6 +9,7 @@
 #include <phosphor-logging/lg2.hpp>
 
 #include <cmath>
+#include <limits>
 
 namespace open_power
 {
@@ -24,8 +25,9 @@ inline uint32_t UINT32_GET(const uint8_t* i_ptr)
             ((*(i_ptr + 2)) << 8) | (*(i_ptr + 3)));
 }
 
-OccPollAppHandler::OccPollAppHandler(OccObject& occObj, unsigned int instance) :
-    occObject(occObj), occInstanceID(instance)
+OccPollAppHandler::OccPollAppHandler(OccObject& occObj, unsigned int instance,
+                                     chassisID chassis) :
+    occObject(occObj), occInstanceID(instance), chassisNum(chassis)
 {}
 
 CmdStatus OccPollAppHandler::sendOccPollCmd()
@@ -38,7 +40,7 @@ CmdStatus OccPollAppHandler::sendOccPollCmd()
 
     OccCommand occCmd(
         (fs::path(OCC_CONTROL_ROOT) /
-         (std::string(CHASSIS_NAME) + std::to_string(DEFAULT_CHASSIS)) /
+         (std::string(CHASSIS_NAME) + std::to_string(chassisNum)) /
          (std::string(OCC_NAME) + std::to_string(occInstanceID)))
             .c_str());
 
@@ -213,7 +215,8 @@ void OccPollAppHandler::HandlePollAction()
 
 void OccPollAppHandler::PushTempSensorsToDbus(uint16_t& index)
 {
-    // Temp Sensor Header Data format for POLL
+    // Temperature Sensor Header Data format for POLL
+    // These are the sensors that will be used for fan control.
     //  SensorFormat:   1 byte
     //  bytesPerSensor: 1 byte
     //  NumberSensors:  1 byte
@@ -225,15 +228,7 @@ void OccPollAppHandler::PushTempSensorsToDbus(uint16_t& index)
 
     if (SensorFormat == TEMP_SENSOR_FORMAT_16)
     {
-        // Find hottest temperature for each fru type
-        struct fru_temp_t
-        {
-            uint32_t sensorId;
-            uint8_t temp;
-            uint8_t dvfsTemp;
-            uint8_t tcontrolTemp;
-        };
-        struct fru_temp_t hottest[MAX_FRU_TYPES] = {{0, 0, 0, 0}};
+        // OCC reports the temperature data for each fru/tap for fan control
         for (uint16_t i = 0; i < NumberSensors; i++)
         {
             // Temp Sensor Record Data format for POLL (bytesPerSensor >= 9)
@@ -253,12 +248,41 @@ void OccPollAppHandler::PushTempSensorsToDbus(uint16_t& index)
                 // tcontrol is at byte 8; only present when bytesPerSensor >= 9
                 const uint8_t tcontrolValue =
                     (bytesPerSensor >= 9) ? PollRspData[index + 8] : 0;
-                if (tempValue > hottest[fruTypeValue].temp)
+
+                std::string sensorPath = "";
+                std::string dvfsTempPath = "";
+                std::string tcontrolTempPath = "";
+                // if Dbus sensor found and good FruType, then update
+                // temperature and status.
+                if ((SensorID != 0) &&
+                    BuildTempDbusPaths(sensorPath, dvfsTempPath,
+                                       tcontrolTempPath, SensorID, fruTypeValue,
+                                       occInstanceID, chassisNum, true))
                 {
-                    hottest[fruTypeValue].sensorId = SensorID;
-                    hottest[fruTypeValue].temp = tempValue;
-                    hottest[fruTypeValue].dvfsTemp = dvfsValue;
-                    hottest[fruTypeValue].tcontrolTemp = tcontrolValue;
+                    const bool functional = (tempValue != 0xFF);
+                    const double dbusValue =
+                        functional ? static_cast<double>(tempValue)
+                                   : std::numeric_limits<double>::quiet_NaN();
+                    dbus::OccDBusSensors::getOccDBus().setValue(sensorPath,
+                                                                dbusValue);
+                    dbus::OccDBusSensors::getOccDBus().setOperationalStatus(
+                        sensorPath, functional);
+                    if (!dvfsTempPath.empty() &&
+                        !dbus::OccDBusSensors::getOccDBus().hasDvfsTemp(
+                            dvfsTempPath))
+                    {
+                        dbus::OccDBusSensors::getOccDBus().setDvfsTemp(
+                            dvfsTempPath, dvfsValue);
+                    }
+                    if (!tcontrolTempPath.empty() &&
+                        !dbus::OccDBusSensors::getOccDBus().hasTcontrolTemp(
+                            tcontrolTempPath))
+                    {
+                        dbus::OccDBusSensors::getOccDBus().setTcontrolTemp(
+                            tcontrolTempPath, tcontrolValue);
+                    }
+                    // Chassis Association will be set in EXTT section (since
+                    // that contains all sensors)
                 }
             }
             else if (fruTypeValue != FRU_UNAVAILABLE)
@@ -272,44 +296,6 @@ void OccPollAppHandler::PushTempSensorsToDbus(uint16_t& index)
                 }
             }
             index += bytesPerSensor;
-        }
-
-        for (size_t fruType = 0; fruType < MAX_FRU_TYPES; fruType++)
-        {
-            if (hottest[fruType].sensorId != 0)
-            {
-                std::string sensorPath = "";
-                std::string dvfsTempPath = "";
-                std::string tcontrolTempPath = "";
-                // if Dbus sensor found and good FruType and value not 0, then
-                // update hottest temp on dbus
-                if ((BuildTempDbusPaths(sensorPath, dvfsTempPath,
-                                        tcontrolTempPath,
-                                        hottest[fruType].sensorId, fruType,
-                                        occInstanceID, true)))
-                {
-                    dbus::OccDBusSensors::getOccDBus().setValue(
-                        sensorPath, hottest[fruType].temp);
-                    dbus::OccDBusSensors::getOccDBus().setOperationalStatus(
-                        sensorPath, !std::isnan(hottest[fruType].temp));
-                    if (!dvfsTempPath.empty() &&
-                        !dbus::OccDBusSensors::getOccDBus().hasDvfsTemp(
-                            dvfsTempPath))
-                    {
-                        dbus::OccDBusSensors::getOccDBus().setDvfsTemp(
-                            dvfsTempPath, hottest[fruType].dvfsTemp);
-                    }
-                    if (!tcontrolTempPath.empty() &&
-                        !dbus::OccDBusSensors::getOccDBus().hasTcontrolTemp(
-                            tcontrolTempPath))
-                    {
-                        dbus::OccDBusSensors::getOccDBus().setTcontrolTemp(
-                            tcontrolTempPath, hottest[fruType].tcontrolTemp);
-                    }
-                    // Chassis Association will be set in EXTT section (since
-                    // that contains all sensors)
-                }
-            }
         }
     }
     else
@@ -394,9 +380,9 @@ void OccPollAppHandler::PushPowrSensorsToDbus(uint16_t& index)
             uint16_t SensorValue = ((PollRspData[index + 20]) << 8) |
                                    (PollRspData[index + 21]);
 
-            // P12 naming: chassis_procY_<leaf>
+            // P12 naming: chassisX_procY_<leaf>
             const std::string procPrefix =
-                "chassis_proc" + std::to_string(occInstanceID) + "_";
+                makeProcPrefix(chassisNum, occInstanceID);
             std::string sensorPath = OCC_SENSORS_ROOT + std::string("/power/");
 
             auto iter = powerSensorName.find(functionID);
@@ -414,7 +400,7 @@ void OccPollAppHandler::PushPowrSensorsToDbus(uint16_t& index)
                     occObject.existingSensors.end())
                 {
                     dbus::OccDBusSensors::getOccDBus().setChassisAssociation(
-                        sensorPath, {"all_sensors"});
+                        sensorPath, {"all_sensors"}, chassisNum);
                 }
                 occObject.existingSensors[sensorPath] = occInstanceID;
             }
@@ -475,8 +461,10 @@ void OccPollAppHandler::PushCapsSensorsToDbus(uint16_t& index)
             uint16_t CurrentPowerReading =
                 ((PollRspData[index + 2]) << 8) | (PollRspData[index + 3]);
 
+            // Per-chassis total power; the system-wide total_power is the sum
+            // of these and is published by the Manager.
             std::string sensorPath =
-                OCC_SENSORS_ROOT + std::string("/power/total_power");
+                dbus::OccDBusSensors::getChassisTotalPowerPath(chassisNum);
 
             dbus::OccDBusSensors::getOccDBus().setUnit(
                 sensorPath, "xyz.openbmc_project.Sensor.Value.Unit.Watts");
@@ -487,11 +475,8 @@ void OccPollAppHandler::PushCapsSensorsToDbus(uint16_t& index)
             if (occObject.existingSensors.find(sensorPath) ==
                 occObject.existingSensors.end())
             {
-                dbus::OccDBusSensors::getOccDBus().setPurpose(
-                    sensorPath,
-                    "xyz.openbmc_project.Sensor.Purpose.SensorPurpose.TotalPower");
                 dbus::OccDBusSensors::getOccDBus().setChassisAssociation(
-                    sensorPath, {"all_sensors"});
+                    sensorPath, {"all_sensors"}, chassisNum);
             }
             occObject.existingSensors[sensorPath] = occInstanceID;
 
@@ -575,16 +560,16 @@ void OccPollAppHandler::PushExtnSensorsToDbus(uint16_t& index)
                     // Distinct from POWR sled_mem_power (which is aggregated).
                     push_power_to_dbus = true;
                     sensorPath.append(
-                        "/power/chassis_proc" + std::to_string(occInstanceID) +
-                        "_chiplet_mem_power");
+                        "/power/" + makeProcPrefix(chassisNum, occInstanceID) +
+                        "chiplet_mem_power");
                     break;
                 case EXTN_LABEL_PWRP:
                     // Raw per-chiplet DC processor power, derated to AC.
                     // Distinct from POWR sled_proc_power (which is aggregated).
                     push_power_to_dbus = true;
                     sensorPath.append(
-                        "/power/chassis_proc" + std::to_string(occInstanceID) +
-                        "_chiplet_power");
+                        "/power/" + makeProcPrefix(chassisNum, occInstanceID) +
+                        "chiplet_power");
                     break;
                 case EXTN_LABEL_ERRH:
                     break;
@@ -612,7 +597,7 @@ void OccPollAppHandler::PushExtnSensorsToDbus(uint16_t& index)
                     occObject.existingSensors.end())
                 {
                     dbus::OccDBusSensors::getOccDBus().setChassisAssociation(
-                        sensorPath, {"all_sensors"});
+                        sensorPath, {"all_sensors"}, chassisNum);
                 }
                 occObject.existingSensors[sensorPath] = occInstanceID;
             }
@@ -636,7 +621,8 @@ void OccPollAppHandler::PushExtnSensorsToDbus(uint16_t& index)
 
 void OccPollAppHandler::PushExttSensorsToDbus(uint16_t& index)
 {
-    // Extn Sensor Header Data format for POLL
+    // Extended Temperature Sensor Header Data format for POLL
+    // These are additional temperature readings not used by fan control.
     //  SensorFormat: 1 byte
     //  bytesPerSensor: 1 byte
     //  NumberSensors: 1 byte
@@ -665,17 +651,22 @@ void OccPollAppHandler::PushExttSensorsToDbus(uint16_t& index)
             // if Dbus sensor found, and good FruType and value not 0, then
             // continue
             if ((BuildTempDbusPaths(sensorPath, dvfsTempPath, tcontrolTempPath,
-                                    SensorID, fruType, occInstanceID)))
+                                    SensorID, fruType, occInstanceID,
+                                    chassisNum)))
             {
+                const bool functional = (temperature != 0xFF);
+                const double dbusValue =
+                    functional ? static_cast<double>(temperature)
+                               : std::numeric_limits<double>::quiet_NaN();
                 dbus::OccDBusSensors::getOccDBus().setValue(sensorPath,
-                                                            temperature);
+                                                            dbusValue);
                 dbus::OccDBusSensors::getOccDBus().setOperationalStatus(
-                    sensorPath, !std::isnan(temperature));
+                    sensorPath, functional);
                 if (occObject.existingSensors.find(sensorPath) ==
                     occObject.existingSensors.end())
                 {
                     dbus::OccDBusSensors::getOccDBus().setChassisAssociation(
-                        sensorPath, {"all_sensors"});
+                        sensorPath, {"all_sensors"}, chassisNum);
                 }
                 occObject.existingSensors[sensorPath] = occInstanceID;
             }

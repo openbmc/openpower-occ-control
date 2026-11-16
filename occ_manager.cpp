@@ -488,6 +488,10 @@ void Manager::chassisStatusCallback(chassisID cid, bool status)
     }
     else
     {
+        // A chassis is no longer available, the system total power will be set
+        // to NaN
+        updateSystemTotalPower();
+
         auto anyActive = [this]() {
             return std::any_of(
                 chassisObjects.begin(), chassisObjects.end(),
@@ -823,6 +827,7 @@ void Manager::pollerTimerExpired()
     {
         chassisObj->poll();
     }
+    updateSystemTotalPower();
 
     if (std::any_of(chassisObjects.begin(), chassisObjects.end(),
                     [](const auto& kv) { return kv.second->active; }))
@@ -836,6 +841,16 @@ void Manager::pollerTimerExpired()
         lg2::info(
             "Manager::pollerTimerExpired: poll timer will not be restarted");
     }
+}
+
+void Manager::updateSystemTotalPower()
+{
+    std::vector<chassisID> chassisList;
+    for (const auto& [cid, chassisObj] : chassisObjects)
+    {
+        chassisList.push_back(cid);
+    }
+    dbus::OccDBusSensors::getOccDBus().updateSystemTotalPower(chassisList);
 }
 
 // Read the altitude from DBus

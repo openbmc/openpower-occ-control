@@ -39,7 +39,8 @@ class OccPollAppHandler : public OccPollHandler
     OccPollAppHandler& operator=(const OccPollAppHandler&) = delete;
     OccPollAppHandler(OccPollAppHandler&&) = default;
 
-    OccPollAppHandler(OccObject& occObj, unsigned int instance);
+    OccPollAppHandler(OccObject& occObj, unsigned int instance,
+                      chassisID chassis);
 
     /** @brief Done every 5 Sec.: From OCC Poll push data needed to the dbus.
      *
@@ -71,6 +72,8 @@ class OccPollAppHandler : public OccPollHandler
     OccObject& occObject;
 
     const unsigned int occInstanceID;
+
+    const chassisID chassisNum;
 
     // Length of POLL Header Section.
     const uint16_t OCC_RSP_HDR_LENGTH = 40;

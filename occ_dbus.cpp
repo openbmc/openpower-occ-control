@@ -4,7 +4,9 @@
 
 #include <phosphor-logging/lg2.hpp>
 
+#include <cmath>
 #include <iostream>
+#include <limits>
 
 namespace open_power
 {
@@ -12,11 +14,6 @@ namespace occ
 {
 namespace dbus
 {
-
-using namespace std::string_literals;
-const auto defaultChassisPath =
-    "/xyz/openbmc_project/inventory/system/chassis"s;
-const auto chassisInterface = "xyz.openbmc_project.Inventory.Item.Chassis"s;
 
 bool OccDBusSensors::setMaxValue(const std::string& path, double value)
 {
@@ -171,17 +168,15 @@ bool OccDBusSensors::getOperationalStatus(const std::string& path) const
 }
 
 void OccDBusSensors::setChassisAssociation(
-    const std::string& path, const std::vector<std::string>& fTypes)
+    const std::string& path, const std::vector<std::string>& fTypes,
+    chassisID chassis)
 {
     using AssociationsEntry = std::tuple<std::string, std::string, std::string>;
     using AssociationsProperty = std::vector<AssociationsEntry>;
     using PropVariant = sdbusplus::xyz::openbmc_project::Association::server::
         Definitions::PropertiesVariant;
 
-    if (chassisPath.empty())
-    {
-        chassisPath = getChassisPath();
-    }
+    const std::string chassisPath = getChassisPath(chassis);
 
     AssociationsProperty associations;
     for (const auto& fType : fTypes)
@@ -198,38 +193,70 @@ void OccDBusSensors::setChassisAssociation(
                                                 properties));
 }
 
-std::string OccDBusSensors::getChassisPath()
+std::string OccDBusSensors::getChassisPath(chassisID chassis)
 {
-    try
-    {
-        auto paths = utils::getSubtreePaths(std::vector{chassisInterface});
+    // Chassis inventory objects are named chassis<N> (chassis 0 is the patch
+    // panel; processor chassis start at 1).
+    return std::string(CHASSIS_INVENTORY_ROOT) + std::to_string(chassis);
+}
 
-        // chassis0 is the patch panel (or full system from state management
-        // perspective) and chassis1 is the first chassis
-        if (paths.size() >= 2)
-        {
-            lg2::info(
-                "getChassisPath found {NUM} chassis objects with 1st: {PATH}",
-                "NUM", paths.size(), "PATH", paths[0]);
-            return paths[1];
-        }
-        else if (std::find(paths.begin(), paths.end(), defaultChassisPath) ==
-                 paths.end())
-        {
-            lg2::error("Could not find a chassis out of {NUM} chassis objects",
-                       "NUM", paths.size());
-            // Can't throw an exception here, the sdeventplus timer
-            // just catches it.
-            abort();
-        }
-    }
-    catch (const std::exception& e)
+std::string OccDBusSensors::getChassisTotalPowerPath(chassisID chassis)
+{
+    return std::string(OCC_SENSORS_ROOT) + "/power/" + CHASSIS_NAME +
+           std::to_string(chassis) + "_total_power";
+}
+
+std::string OccDBusSensors::getSystemTotalPowerPath()
+{
+    return std::string(OCC_SENSORS_ROOT) + "/power/total_power";
+}
+
+void OccDBusSensors::updateSystemTotalPower(
+    const std::vector<chassisID>& chassisList)
+{
+    if (chassisList.empty())
     {
-        lg2::error("Error looking up chassis objects: {ERR}", "ERR", e.what());
-        abort();
+        return;
     }
 
-    return defaultChassisPath;
+    double total = 0;
+    bool allValid = true;
+
+    for (const auto chassis : chassisList)
+    {
+        auto it = sensors.find(getChassisTotalPowerPath(chassis));
+        if (it == sensors.end())
+        {
+            // This chassis has not reported its power yet
+            allValid = false;
+            break;
+        }
+
+        // Chassis that are not active publish NaN
+        const double value = it->second->value();
+        if (std::isnan(value))
+        {
+            allValid = false;
+            break;
+        }
+        total += value;
+    }
+
+    // If any chassis power is unavailable, NaN will be reported
+    const auto path = getSystemTotalPowerPath();
+    const bool firstPublish = !sensors.contains(path);
+
+    setUnit(path, "xyz.openbmc_project.Sensor.Value.Unit.Watts");
+    setValue(path, allValid ? total : std::numeric_limits<double>::quiet_NaN());
+    setOperationalStatus(path, true);
+    if (firstPublish)
+    {
+        setPurpose(
+            path,
+            "xyz.openbmc_project.Sensor.Purpose.SensorPurpose.TotalPower");
+        // Chassis 0 represents the full system (patch panel)
+        setChassisAssociation(path, {"all_sensors"}, 0);
+    }
 }
 
 bool OccDBusSensors::hasDvfsTemp(const std::string& path) const

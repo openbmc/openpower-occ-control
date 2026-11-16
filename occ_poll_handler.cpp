@@ -22,14 +22,12 @@ bool OccPollHandler::BuildTempDbusPaths(
     std::string& sensorPath, std::string& dvfsTempPath,
     std::string& tcontrolTempPath, const uint32_t SensorID,
     const uint32_t fruTypeValue, const uint32_t occInstance,
-    const bool isHottest)
+    const chassisID chassis, const bool isHottest)
 {
     bool returnSensorFound = true;
 
-    // P12 multi-chassis naming: chassis_procY_<suffix>
-    // "chassis" is a fixed prefix until per-chassis detection is available.
-    const std::string procPrefix =
-        "chassis_proc" + std::to_string(occInstance) + "_";
+    // P12 multi-chassis naming: chassisX_procY_<suffix>
+    const std::string procPrefix = makeProcPrefix(chassis, occInstance);
 
     sensorPath = OCC_SENSORS_ROOT + std::string("/temperature/");
 
@@ -92,11 +90,11 @@ bool OccPollHandler::BuildTempDbusPaths(
             // tapGroup  = instanceID / 8  (0-7)
             // coreInTap = instanceID % 8  (0-7)
             //
-            // Full path (per-core): chassis_procY_coregroupZ_coreW_temp
+            // Full path (per-core): chassisX_procY_coregroupZ_coreW_temp
             //
             // MMA tap-level sentinel: instanceID = 0xFF00 | tapGroup
             //   The OCC uses this to send one aggregate MMA value per tap.
-            //   Path: chassis_procY_coregroupZ_mma_temp
+            //   Path: chassisX_procY_coregroupZ_mma_temp
             uint16_t tapGroup = instanceID / 8;
             uint16_t coreInTap = instanceID % 8;
             if (fruTypeValue == processorCore)
@@ -104,7 +102,7 @@ bool OccPollHandler::BuildTempDbusPaths(
                 if (isHottest)
                 {
                     // The OCC determines the tap temperature — publish it as
-                    // the tap-level sensor (chassis_procY_coregroupZ_temp).
+                    // the tap-level sensor (chassisX_procY_coregroupZ_temp).
                     sensorPath.append(procPrefix + "coregroup" +
                                       std::to_string(tapGroup) + "_temp");
                 }

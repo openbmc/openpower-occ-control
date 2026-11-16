@@ -77,6 +77,16 @@ class OccPollHandler
     }
 
   protected:
+    /** @brief Prefix of the proc-scoped sensor names: chassis<N>_proc<M>_
+     *  @param[in] chassis - chassis number
+     *  @param[in] occInstance - OCC (processor) index within the chassis
+     */
+    static std::string makeProcPrefix(chassisID chassis, uint32_t occInstance)
+    {
+        return std::string(CHASSIS_NAME) + std::to_string(chassis) + "_proc" +
+               std::to_string(occInstance) + "_";
+    }
+
     // Flags to prevent flooding traces every 5 Sec.
     bool TraceOncePollHeader = true;
     bool TraceOncePollSensor = true;
@@ -104,7 +114,8 @@ class OccPollHandler
      *  @param[in] tcontrolTempPath - return path of the tcontrol sensor.
      *  @param[in] SensorID - Input Id of the Sensor.
      *  @param[in] fruTypeValue - Input fru type.
-     *  @param[in] occInstance - Input Id of the OCC.
+     *  @param[in] occInstance - Input Id of the OCC within its chassis.
+     *  @param[in] chassis - Input chassis number of the OCC.
      *  @param[in] isHottest - true if this is hottest of this fru type.
      *  @returns bool If Sensor Found
      */
@@ -112,10 +123,10 @@ class OccPollHandler
         std::string& sensorPath, std::string& dvfsTempPath,
         std::string& tcontrolTempPath, const uint32_t SensorID,
         const uint32_t fruTypeValue, const uint32_t occInstance,
-        const bool isHottest = false);
+        const chassisID chassis, const bool isHottest = false);
 
-    // P12 naming: suffix appended after "chassis_procY_dimmN" in
-    // BuildTempDbusPaths(); DVFS suffix appended after "chassis_procY_".
+    // P12 naming: suffix appended after "chassisX_procY_dimmN" in
+    // BuildTempDbusPaths(); DVFS suffix appended after "chassisX_procY_".
     /** @brief The dimm temperature sensor names map */
     const std::map<uint32_t, std::string> dimmTempSensorName = {
         {internalMemCtlr, "_intmb_temp"},
@@ -132,8 +143,9 @@ class OccPollHandler
         {PMIC, "dimm_pmic_dvfs_temp"},
         {memCtlrExSensor, "dimm_extmb_dvfs_temp"}};
 
-    // P12 naming: values are leaf names appended to "chassis_procY_" in the
-    // power push functions (except "system" which has no proc prefix).
+    // P12 naming: values are leaf names appended to "chassisX_procY_" in the
+    // power push functions (except "system" which is published as the
+    // per-chassis "chassisX_total_power" and has no proc prefix).
     //
     // funcIDs 1-4   : per-proc memory domain power (aggregated by that OCC)
     // funcIDs 5-8   : per-proc total processor power (aggregated by that OCC)
@@ -149,8 +161,8 @@ class OccPollHandler
     // funcID  43    : AVDD total power
     //
     // EXTN PWRP/PWRM are raw per-chiplet DC power (derated to AC) and use
-    // separate paths: chassis_procY_chiplet_power /
-    // chassis_procY_chiplet_mem_power
+    // separate paths: chassisX_procY_chiplet_power /
+    // chassisX_procY_chiplet_mem_power
     /** @brief The power sensor names map */
     const std::map<std::string, std::string> powerSensorName = {
         {"system", "total_power"}, {"1", "p0_mem_power"},
