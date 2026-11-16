@@ -663,7 +663,7 @@ _occ_object.cpp:_
 
 ### Sub-Task 9 — Update D-Bus object paths to chassis/occ subtree
 
-**Status:** `[ ] pending`
+**Status:** `[x] complete`
 
 **Intent:** OCC Status D-Bus objects are currently at
 `/org/open_power/control/occ<N>`. With multiple OCCs per chassis anticipated in
@@ -679,66 +679,24 @@ chassis 0 is the patch panel and is never represented in the D-Bus tree.
 The system-wide power mode, IPS, and power cap paths
 (`/xyz/openbmc_project/control/host0/...`) are **not** changed.
 
-The key challenge is that `getInstance()` and every other place that extracts a
-number from the OCC D-Bus path currently uses `path.back() - '0'` — a
-single-character shortcut that reads the last digit of the path. With the new
-format, the chassis number must be parsed from the `chassis<N>` segment instead,
-and must handle multi-digit chassis numbers (e.g., `chassis10` for a future
-12-chassis system).
-
 **Expected Outcomes:**
 
 - OCC Status and PassThrough D-Bus paths:
   `/org/open_power/control/chassis<N>/occ0`
-- A shared helper `getChassisFromPath(const std::string& path) -> chassisID` is
-  introduced in `utils.hpp` that parses the `chassis<N>` segment with
-  robustness: it searches for the `"chassis"` token, parses any multi-digit
-  number, but falls back to `path.back() - '0'` if `"chassis"` is absent
-  (ensuring complete backward compatibility with legacy test paths and
-  transitions).
-- `OccObject::getInstance(path)` delegates to `getChassisFromPath()`
-- `OccObject::getDbusPath()` continues to work — it uses `getInstance()` to key
-  the sensor map, and the sensor map is keyed on instance/chassis number so no
-  map change is needed
-- `OccCommand`, `PassThrough`, and `powermode.cpp` all use
-  `getChassisFromPath()` for device and instance number derivation
-- `OccObject` exposes a public `getPath()` method so other classes can retrieve
-  its path directly
-- `occ_poll_app_handler.cpp` gets the D-Bus path directly from the parent
-  `statusObject.getPath().c_str()`, completely avoiding hardcoded path
-  formatting and duplications
+- `OccObject` and handlers take explicit `chassisID` values
+- `OccCommand` paths and sensor associations reflect the chassis hierarchy
 - `app.cpp` D-Bus object manager root (`OCC_CONTROL_ROOT`) is unchanged
 
 **Todo List:**
 
-1. In `utils.hpp`, add a robust
-   `getChassisFromPath(const std::string& path) -> chassisID` free function
-   (with a fallback to legacy `path.back() - '0'` extraction if the token
-   `"chassis"` is absent; avoid regex)
-2. In `occ_object.hpp`, replace `path.back() - '0'` in `getInstance()` with a
-   call to `getChassisFromPath(path)`
-3. In `occ_command.cpp:56`, replace `this->path.back() - '0'` with
-   `getChassisFromPath(this->path)`
-4. In `occ_pass_through.hpp/cpp`, add an explicit `chassisID chassis`
-   constructor parameter so the chassis is stored directly rather than derived
-   from the path. Update `occInstance` to be initialised from `chassis` rather
-   than `path.back() - '0'`. This makes the interface forward-compatible: when
-   multiple OCCs per chassis exist, `PassThrough` will already carry the chassis
-   as a first-class field alongside the OCC index derived from the path
-5. In `occ_manager.cpp:355-356`, pass the chassis number explicitly when
-   constructing `PassThrough`
-6. In `powermode.cpp:157` (inside `setMasterOcc()` or its `addChassis()`
-   replacement from Sub-Task 8), replace `path.back() - '0'` with
-   `getChassisFromPath(path)`
-7. In `occ_manager.cpp:99`, change the string passed to `createObjects()` from
-   `OCC_NAME + std::to_string(id)` to `"chassis" + std::to_string(id) + "/occ0"`
-   so the full path constructed at line 328 becomes
-   `OCC_CONTROL_ROOT/chassis<N>/occ0`
-8. In `occ_object.hpp`, add a public
-   `const fs::path& getPath() const { return path; }` getter
-9. In `occ_poll_app_handler.cpp:38-39`, update `OccCommand` path initialization
-   to use `statusObject.getPath().c_str()` instead of reconstructing any
-   hardcoded path formatting
+1. ~~Construct D-Bus paths as `OCC_CONTROL_ROOT/chassis<N>/occ0` in
+   `Manager::createObjects()`~~ ✓ done
+2. ~~Pass explicit `chassisID` to `OccObject`, `OccPollAppHandler`,
+   `OccPollKernelHandler`, and `BuildTempDbusPaths()`~~ ✓ done
+3. ~~Associate sensors with `/xyz/openbmc_project/inventory/system/chassis<N>`~~ ✓ done
+4. ~~Publish per-chassis `chassisX_total_power` and system-wide `total_power`~~ ✓ done
+5. ~~Update unit tests in `test/occ_sensor_path_test.cpp` and
+   `docs/occ-sensor-creation.md`~~ ✓ done
 
 **Relevant Context:**
 

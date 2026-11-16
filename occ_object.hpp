@@ -102,7 +102,7 @@ class OccObject : public Interface
                    fs::path(sysfsName + "." + std::to_string(instance + 1)),
                managerRef, *this, powerModeRef, instance),
 #endif
-        occPollObj(*this, instance),
+        occPollObj(*this, instance, chassisNum),
         hostControlSignal(
             utils::getBus(),
             sdbusRule::type::signal() + sdbusRule::member("CommandComplete") +

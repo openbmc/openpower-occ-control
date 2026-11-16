@@ -58,17 +58,29 @@ P12 systems are multi-chassis with "taps" (core groups). All sensor paths use
 the following convention:
 
 ```text
-/xyz/openbmc_project/sensors/<type>/chassis_procY_<descriptor>
+/xyz/openbmc_project/sensors/<type>/chassisX_procY_<descriptor>
 ```
 
 Where:
 
-- `chassis` — fixed literal prefix (per-chassis detection is not yet available)
-- `Y` — OCC instance / processor number (0-based)
+- `chassisX` — `chassis` followed by the chassis number of the OCC (1-based;
+  chassis 0 is the patch panel and has no OCCs)
+- `Y` — OCC instance / processor number within the chassis (0-based)
 - `<descriptor>` — sensor-type-specific suffix (see tables below)
 
-Power sensors scoped to a single processor carry the `chassis_procY_` prefix.
-System-wide sensors (e.g. `total_power`) do **not** carry a proc prefix.
+Power sensors scoped to a single processor carry the `chassisX_procY_` prefix.
+Chassis-wide and system-wide sensors do **not** carry a proc prefix:
+
+| Sensor              | D-Bus path                                                |
+| ------------------- | --------------------------------------------------------- |
+| Chassis total power | `/xyz/openbmc_project/sensors/power/chassisX_total_power` |
+| System total power  | `/xyz/openbmc_project/sensors/power/total_power`          |
+
+The system total power is the sum of all chassis total power sensors. If any
+chassis total power is not available (`NaN` because the chassis is not active,
+or not yet reported), the system total power is also `NaN`. It is published by
+`Manager::updateSystemTotalPower()` after each poll and carries the `TotalPower`
+purpose.
 
 ---
 
@@ -86,16 +98,16 @@ Base: `/xyz/openbmc_project/sensors/temperature/`
 The suffix is determined by the `fruType` field and the `SensorID` from the OCC
 data:
 
-| fruType                         | SensorID type | Example D-Bus path                                        |
-| ------------------------------- | ------------- | --------------------------------------------------------- |
-| `VRMVdd`                        | —             | `.../temperature/chassis_proc0_vrm_vdd_temp`              |
-| `processorIoRing`               | —             | `.../temperature/chassis_proc0_ioring_temp`               |
-| `SID_TYPE_DIMM`                 | DIMM          | `.../temperature/chassis_proc0_dimm5_dram_temp`           |
-| `SID_TYPE_DIMM` (hottest)       | DIMM          | `.../temperature/chassis_proc0_dimm_dram_temp_hottest`    |
-| `SID_TYPE_CORE / processorCore` | Core          | `.../temperature/chassis_proc0_coregroup3_core0_temp`     |
-| `SID_TYPE_CORE / processorCore` | Tap           | `.../temperature/chassis_proc0_coregroup0_temp`           |
-| `SID_TYPE_CORE / processorMMA`  | Core          | `.../temperature/chassis_proc0_coregroup3_core0_mma_temp` |
-| `SID_TYPE_CORE / processorMMA`  | Tap           | `.../temperature/chassis_proc0_coregroup0_mma_temp`       |
+| fruType                         | SensorID type | Example D-Bus path                                         |
+| ------------------------------- | ------------- | ---------------------------------------------------------- |
+| `VRMVdd`                        | —             | `.../temperature/chassis1_proc0_vrm_vdd_temp`              |
+| `processorIoRing`               | —             | `.../temperature/chassis1_proc0_ioring_temp`               |
+| `SID_TYPE_DIMM`                 | DIMM          | `.../temperature/chassis1_proc0_dimm5_dram_temp`           |
+| `SID_TYPE_DIMM` (hottest)       | DIMM          | `.../temperature/chassis1_proc0_dimm_dram_temp_hottest`    |
+| `SID_TYPE_CORE / processorCore` | Core          | `.../temperature/chassis1_proc0_coregroup3_core0_temp`     |
+| `SID_TYPE_CORE / processorCore` | Tap           | `.../temperature/chassis1_proc0_coregroup0_temp`           |
+| `SID_TYPE_CORE / processorMMA`  | Core          | `.../temperature/chassis1_proc0_coregroup3_core0_mma_temp` |
+| `SID_TYPE_CORE / processorMMA`  | Tap           | `.../temperature/chassis1_proc0_coregroup0_mma_temp`       |
 
 **Variable mapping for core sensors:**
 
@@ -118,10 +130,10 @@ memCtlrExSensor → "_extmb_temp"
 Each core temperature sensor has two associated **threshold** sensors created
 once per tap group per FRU type:
 
-| Threshold sensor | Purpose                                                     | Example D-Bus path                                       |
-| ---------------- | ----------------------------------------------------------- | -------------------------------------------------------- |
-| `dvfs_temp`      | OCC reduces processor frequency above this temperature      | `.../temperature/chassis_proc0_coregroup3_dvfs_temp`     |
-| `tcontrol_temp`  | Fans are increased when current temp exceeds this threshold | `.../temperature/chassis_proc0_coregroup3_tcontrol_temp` |
+| Threshold sensor | Purpose                                                     | Example D-Bus path                                        |
+| ---------------- | ----------------------------------------------------------- | --------------------------------------------------------- |
+| `dvfs_temp`      | OCC reduces processor frequency above this temperature      | `.../temperature/chassis1_proc0_coregroup3_dvfs_temp`     |
+| `tcontrol_temp`  | Fans are increased when current temp exceeds this threshold | `.../temperature/chassis1_proc0_coregroup3_tcontrol_temp` |
 
 The `tcontrol_temp` value is sent by the OCC in the TEMP sensor block at byte
 offset 8 of each record (added after `errorTemp`; only present when
@@ -132,7 +144,8 @@ offset 8 of each record (added after `errorTemp`; only present when
 
 The `occInstance` integer embedded in the path names (e.g. `proc0`, `proc1`)
 comes from the OCC instance ID (the chip/processor number) passed into the
-handler at construction time.
+handler at construction time. The chassis number (`chassisX`) is also passed to
+the handler at construction time.
 
 ### Power sensors
 
@@ -140,38 +153,46 @@ Base: `/xyz/openbmc_project/sensors/power/`
 
 The leaf name is looked up from the `powerSensorName` map in
 `occ_poll_handler.hpp`, keyed by a **function ID** extracted from the OCC data.
-For all proc-scoped sensors the `chassis-procY-` prefix is prepended at call
-time; `total-power` is the power for the node. There is also a system-wide
-total_power that will be the sum of all chassis total_power sensors.
+For all proc-scoped sensors the `chassisX_procY_` prefix is prepended at call
+time; function ID `system` is the power for the chassis and is published as
+`chassisX_total_power`. There is also a system-wide `total_power` that is the
+sum of all chassis total power sensors.
 
-| Function ID                              | D-Bus path suffix (after `chassis_procY_`) |
-| ---------------------------------------- | ------------------------------------------ |
-| `system`                                 | `total_power`                              |
-| `1`                                      | `mem_power`                                |
-| `5`                                      | `proc_power`                               |
-| `9`                                      | `cache_power`                              |
-| `13`                                     | `io_a_power`                               |
-| `16`                                     | `fans_a_power`                             |
-| `34`                                     | `pcie_power`                               |
-| `43`                                     | `avdd_total_power`                         |
-| _(full table in `occ_poll_handler.hpp`)_ |                                            |
+| Function ID                              | D-Bus path suffix (after `chassisX_procY_`) |
+| ---------------------------------------- | ------------------------------------------- |
+| `system` (no proc prefix)                | `chassisX_total_power`                      |
+| `1`                                      | `mem_power`                                 |
+| `5`                                      | `proc_power`                                |
+| `9`                                      | `cache_power`                               |
+| `13`                                     | `io_a_power`                                |
+| `16`                                     | `fans_a_power`                              |
+| `34`                                     | `pcie_power`                                |
+| `43`                                     | `avdd_total_power`                          |
+| _(full table in `occ_poll_handler.hpp`)_ |                                             |
 
 Chiplet-level extended power sensors use inline path construction:
 
 ```text
-/xyz/openbmc_project/sensors/power/chassis_proc0_chiplet_power
-/xyz/openbmc_project/sensors/power/chassis_proc0_chiplet_mem_power
+/xyz/openbmc_project/sensors/power/chassis1_proc0_chiplet_power
+/xyz/openbmc_project/sensors/power/chassis1_proc0_chiplet_mem_power
 ```
 
 ### Total power / caps sensor
 
-Hard-coded in `PushCapsSensorsToDbus()`:
+`PushCapsSensorsToDbus()` publishes the chassis total power:
+
+```text
+/xyz/openbmc_project/sensors/power/chassisX_total_power
+```
+
+The system-wide sensor is the sum of these:
 
 ```text
 /xyz/openbmc_project/sensors/power/total_power
 ```
 
-This sensor also receives the `TotalPower` purpose tag via `setPurpose()`.
+Only the system-wide sensor receives the `TotalPower` purpose tag via
+`setPurpose()`, and it is associated with chassis 0 (the full system).
 
 ---
 
@@ -242,10 +263,12 @@ Data source: hwmon sysfs directory returned by `statusObject.getHwmonPath()`.
 2. Read label string; parse middle field of `<sensorId>_<functionId>_<apss>`
    format via `getPowerLabelFunctionID()`.
 3. Look up function ID in `powerSensorName` to obtain path suffix.
-4. Prepend `chassis-procY-` for all proc-scoped sensors
+4. Prepend `chassisX_procY_` for all proc-scoped sensors; the `system` function
+   ID is published as `chassisX_total_power`
 5. Read the companion `input` file for the watt value.
 6. Publish via `setUnit()` / `setValue()` / `setOperationalStatus()`.
-7. Sum all chassis-procY-total_power readings into a system total_power sensor
+7. The Manager sums all `chassisX_total_power` readings into the system
+   `total_power` sensor (`Manager::updateSystemTotalPower()`)
 
 ---
 
@@ -287,18 +310,21 @@ unpopulated.
 
 Each record is 6 bytes: `SensorID (4)`, `fruType (1)`, `temp (1)`. Unlike the
 TEMP block, each individual sensor gets its own D-Bus path (not just the
-hottest), using `BuildTempDbusPaths(..., isHottest=false)`.
+hottest), using `BuildTempDbusPaths(..., chassis, isHottest=false)`.
 
 ### POWR block (`PushPowrSensorsToDbus`)
 
 Each record is 22 bytes. `functionalID` (byte 4) is converted to string and
 looked up in `powerSensorName`. `SensorValue` is at bytes 20–21 in Watts. The
-path is `chassis-procY-<leaf>` for proc-scoped sensors.
+path is `chassisX_procY_<leaf>` for proc-scoped sensors; the `system` function
+ID is published as `chassisX_total_power`.
 
 ### CAPS block (`PushCapsSensorsToDbus`)
 
 Each record is 14 bytes. `CurrentPowerReading` (bytes 2–3) is published to the
-hard-coded path `total_power` with `TotalPower` purpose.
+chassis total power path `chassisX_total_power`. The system-wide `total_power`
+(with `TotalPower` purpose) is the sum over all chassis and is published by the
+Manager.
 
 ### EXTN block (`PushExtnSensorsToDbus`)
 
@@ -306,8 +332,8 @@ Each record is 12 bytes. Only `EXTN_LABEL_PWRP` and `EXTN_LABEL_PWRM` IDs are
 handled; the power value is the last 2 bytes of the 6-byte value field, with
 DC→AC derating applied. Paths are:
 
-- `chassis-procY-coregroup-power` (`EXTN_LABEL_PWRP`)
-- `chassis-procY-coregroup-mem-power` (`EXTN_LABEL_PWRM`)
+- `chassisX_procY_chiplet_power` (`EXTN_LABEL_PWRP`)
+- `chassisX_procY_chiplet_mem_power` (`EXTN_LABEL_PWRM`)
 
 ---
 
@@ -316,8 +342,10 @@ DC→AC derating applied. Paths are:
 On the **first** write for any sensor path, `setChassisAssociation()` is called
 with `{"all_sensors"}`. This creates an
 `xyz.openbmc_project.Association.Definitions` object on the same D-Bus path
-linking the sensor back to the chassis inventory item. The chassis path is
-resolved once via a D-Bus subtree lookup and cached in `OccDBusSensors`.
+linking the sensor back to the chassis inventory item of the chassis the OCC
+belongs to: `/xyz/openbmc_project/inventory/system/chassisX` (built from the
+chassis number, see `OccDBusSensors::getChassisPath()`). The system-wide
+`total_power` sensor is associated with `chassis0`.
 
 The guard against duplicate association calls is `statusObject.existingSensors`
 — a `std::map<std::string, unsigned int>` keyed by sensor path.
