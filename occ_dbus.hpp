@@ -1,5 +1,9 @@
 #pragma once
 
+#include "config.h"
+
+#include "utils.hpp"
+
 #include <xyz/openbmc_project/Association/Definitions/server.hpp>
 #include <xyz/openbmc_project/Sensor/Purpose/server.hpp>
 #include <xyz/openbmc_project/Sensor/Value/server.hpp>
@@ -13,6 +17,10 @@ namespace dbus
 {
 
 using ObjectPath = std::string;
+
+/** @brief Inventory path prefix of a chassis; the chassis number is appended */
+constexpr auto CHASSIS_INVENTORY_ROOT =
+    "/xyz/openbmc_project/inventory/system/chassis";
 
 using SensorIntf = sdbusplus::server::object_t<
     sdbusplus::xyz::openbmc_project::Sensor::server::Value>;
@@ -134,19 +142,45 @@ class OccDBusSensors
      */
     bool getOperationalStatus(const std::string& path) const;
 
-    /** @brief Returns the Chassis inventory path
+    /** @brief Returns the Chassis inventory path for a chassis
      *
+     * @param[in] chassis - chassis number
      * @return path       - The chassis D-Bus path
      */
-    std::string getChassisPath();
+    static std::string getChassisPath(chassisID chassis);
+
+    /** @brief Returns the path of the total power sensor of one chassis
+     *
+     * @param[in] chassis - chassis number
+     * @return path       - The sensor D-Bus path
+     */
+    static std::string getChassisTotalPowerPath(chassisID chassis);
+
+    /** @brief Returns the path of the system-wide total power sensor (the sum
+     *         of all chassis total power sensors)
+     *
+     * @return path       - The sensor D-Bus path
+     */
+    static std::string getSystemTotalPowerPath();
+
+    /** @brief Publishes the system-wide total power sensor as the sum of the
+     *         total power sensors of the given chassis. If any of the chassis
+     *         has no valid reading (sensor missing or NaN), the system total
+     *         is not available and is set to NaN.
+     *
+     *  @param[in] chassisList - chassis whose total power is summed
+     */
+    void updateSystemTotalPower(const std::vector<chassisID>& chassisList);
 
     /** @brief Set the association to the chassis
      *
      *  @param[in] path        - The object path
      *  @param[in] fType       - vector of forward types
+     *  @param[in] chassis     - chassis the sensor belongs to
      */
     void setChassisAssociation(const std::string& path,
-                               const std::vector<std::string>& fTypes);
+                               const std::vector<std::string>& fTypes,
+                               chassisID chassis);
 
     /** @brief Set the value of the DVFS temp sensor
      *
@@ -193,8 +227,6 @@ class OccDBusSensors
         operationalStatus;
 
     std::map<ObjectPath, std::unique_ptr<AssociationIntf>> chassisAssociations;
-
-    std::string chassisPath;
 
     /** @brief Map of DVFS (Dynamic Voltage and Frequency Slewing) temps
      *

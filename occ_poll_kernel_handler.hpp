@@ -32,7 +32,8 @@ class OccPollKernelHandler : public OccPollHandler
     OccPollKernelHandler& operator=(const OccPollKernelHandler&) = delete;
     OccPollKernelHandler(OccPollKernelHandler&&) = default;
 
-    OccPollKernelHandler(OccObject& occObj, unsigned int instance);
+    OccPollKernelHandler(OccObject& occObj, unsigned int instance,
+                         chassisID chassis);
 
     /** @brief Done every 5 Sec.: From OCC Poll push data needed to the dbus.
      *
@@ -64,6 +65,8 @@ class OccPollKernelHandler : public OccPollHandler
     OccObject& occObject;
 
     const unsigned int occInstanceID;
+
+    const chassisID chassisNum;
 
     /**
      * @brief Trigger OCC driver to read the temperature sensors and push to

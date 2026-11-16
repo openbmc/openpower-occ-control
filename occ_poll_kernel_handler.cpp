@@ -48,9 +48,9 @@ T readFile(const std::string& path)
     return data;
 }
 
-OccPollKernelHandler::OccPollKernelHandler(OccObject& occObj,
-                                           unsigned int instance) :
-    occObject(occObj), occInstanceID(instance)
+OccPollKernelHandler::OccPollKernelHandler(
+    OccObject& occObj, unsigned int instance, chassisID chassis) :
+    occObject(occObj), occInstanceID(instance), chassisNum(chassis)
 {}
 
 std::optional<std::string> OccPollKernelHandler::getPowerLabelFunctionID(
@@ -327,7 +327,8 @@ void OccPollKernelHandler::pushTempSensorsToDbus(const fs::path& path,
         std::string tcontrolTempPath = "";
         // if no Dbus sensor found then continue
         if (!BuildTempDbusPaths(sensorPath, dvfsTempPath, tcontrolTempPath,
-                                labelValue, fruTypeValue, occInstance))
+                                labelValue, fruTypeValue, occInstance,
+                                chassisNum))
         {
             continue;
         }
@@ -445,7 +446,7 @@ void OccPollKernelHandler::pushTempSensorsToDbus(const fs::path& path,
             try
             {
                 dbus::OccDBusSensors::getOccDBus().setChassisAssociation(
-                    objectPath, {"all_sensors"});
+                    objectPath, {"all_sensors"}, chassisNum);
             }
             catch (const std::exception& e)
             {
@@ -494,7 +495,7 @@ void OccPollKernelHandler::pushExtnSensorsToDbus(const fs::path& path,
         const std::string filePathString = file.path().string().substr(
             0, file.path().string().length() - tempLabel.length());
 
-        // P12 naming: chassis_procY_chiplet_<type>
+        // P12 naming: chassisX_procY_chiplet_<type>
         std::string sensorPath = OCC_SENSORS_ROOT + std::string("/power/");
 
         // Labels of EXTN sections from OCC interface Document
@@ -509,14 +510,14 @@ void OccPollKernelHandler::pushExtnSensorsToDbus(const fs::path& path,
             // aggregated sled_proc_power / sled_mem_power in the POWR block.
             if (SensorName == EXTN_LABEL_PWRP)
             {
-                labelValue = "_chiplet_power";
+                labelValue = "chiplet_power";
             }
             else // EXTN_LABEL_PWRM — memory chiplet power
             {
-                labelValue = "_chiplet_mem_power";
+                labelValue = "chiplet_mem_power";
             }
             sensorPath.append(
-                "chassis_proc" + std::to_string(occInstanceID) + labelValue);
+                makeProcPrefix(chassisNum, occInstanceID) + labelValue);
 
             // Read in data value of the sensor from file.
             // Read in as string due to different format of data in sensors.
@@ -555,7 +556,7 @@ void OccPollKernelHandler::pushExtnSensorsToDbus(const fs::path& path,
                 occObject.existingSensors.end())
             {
                 dbus::OccDBusSensors::getOccDBus().setChassisAssociation(
-                    sensorPath, {"all_sensors"});
+                    sensorPath, {"all_sensors"}, chassisNum);
             }
             occObject.existingSensors[sensorPath] = occInstanceID;
 
@@ -599,7 +600,8 @@ void OccPollKernelHandler::pushPowrSensorsToDbus(const fs::path& path,
         const std::string filePathString = file.path().string().substr(
             0, file.path().string().length() - tempLabel.length());
 
-        // P12 naming: chassis_procY_<leaf> (total_power0 has no proc scope)
+        // P12 naming: chassisX_procY_<leaf> (the "system" total_power has no
+        // proc scope and is published as chassisX_total_power)
         std::string sensorPath = OCC_SENSORS_ROOT + std::string("/power/");
 
         auto iter = powerSensorName.find(*functionID);
@@ -607,8 +609,17 @@ void OccPollKernelHandler::pushPowrSensorsToDbus(const fs::path& path,
         {
             continue;
         }
-        sensorPath.append("chassis_proc" + std::to_string(occInstanceID) + "_" +
-                          iter->second);
+        const bool isChassisTotalPower = (*functionID == "system");
+        if (isChassisTotalPower)
+        {
+            sensorPath =
+                dbus::OccDBusSensors::getChassisTotalPowerPath(chassisNum);
+        }
+        else
+        {
+            sensorPath.append(
+                makeProcPrefix(chassisNum, occInstanceID) + iter->second);
+        }
 
         double tempValue{0};
 
@@ -634,14 +645,8 @@ void OccPollKernelHandler::pushPowrSensorsToDbus(const fs::path& path,
         if (occObject.existingSensors.find(sensorPath) ==
             occObject.existingSensors.end())
         {
-            if (iter->second == "total_power0")
-            {
-                dbus::OccDBusSensors::getOccDBus().setPurpose(
-                    sensorPath,
-                    "xyz.openbmc_project.Sensor.Purpose.SensorPurpose.TotalPower");
-            }
             dbus::OccDBusSensors::getOccDBus().setChassisAssociation(
-                sensorPath, {"all_sensors"});
+                sensorPath, {"all_sensors"}, chassisNum);
         }
         occObject.existingSensors[sensorPath] = occInstanceID;
     }

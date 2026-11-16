@@ -335,6 +335,12 @@ class Manager
     void pollerTimerExpired();
 
     /**
+     * @brief Updates the system-wide total power sensor so that it is the sum
+     * of the total power sensors of all chassis.
+     */
+    void updateSystemTotalPower();
+
+    /**
      * @brief Finds the OCC devices in /dev
      *
      * @return The IDs of the OCCs - 0, 1, etc.
