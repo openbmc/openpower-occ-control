@@ -57,7 +57,7 @@ void Manager::findAndCreateObjects()
     {
         // Create the power mode object
         pmode = std::make_unique<powermode::PowerMode>(
-            powermode::PMODE_PATH, powermode::PIPS_PATH, event);
+            powermode::PMODE_PATH, powermode::PIPS_PATH, event, chassisObjects);
     }
 
     if (!fs::exists(HOST_ON_FILE))
@@ -324,7 +324,12 @@ void Manager::createObjects(int deviceNum)
         // Callback will set flag indicating reset needs to be done
         // instead of immediately issuing a reset via PLDM.
         std::bind(std::mem_fn(&Manager::resetOccRequest), this,
-                  std::placeholders::_1));
+                  std::placeholders::_1),
+        // Callback will give the current power mode/IPS data to this chassis
+        // to send when its master OCC goes active
+        [this, cid]() {
+            return pmode ? pmode->sendModeChange(cid) : CmdStatus::SUCCESS;
+        });
 
     // Create the power cap monitor object
     if (!pcap)
@@ -417,14 +422,6 @@ void Manager::chassisStatusCallback(chassisID cid, bool status)
                           [](const auto& kv) { return kv.second->active; }) ==
             1)
         {
-            // Set the master OCC on the PowerMode object using the first
-            // chassis to go active
-            auto it = chassisObjects.find(cid);
-            if (pmode && (it != chassisObjects.end()))
-            {
-                pmode->setMasterOcc(it->second->getMasterOcc().getPath());
-            }
-
             waitForAllOccsTimer->restartOnce(60s);
         }
 

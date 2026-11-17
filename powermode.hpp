@@ -15,6 +15,10 @@
 #include <xyz/openbmc_project/Control/Power/Mode/server.hpp>
 
 #include <filesystem>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
 
 namespace open_power
 {
@@ -22,6 +26,7 @@ namespace occ
 {
 
 class Manager;
+class ChassisObject;
 
 namespace powermode
 {
@@ -47,6 +52,16 @@ constexpr auto IPS_EXIT_TIME = "ExitDwellTime";
 
 const auto PMODE_DEFAULT_INTERFACE =
     "xyz.openbmc_project.Configuration.PowerModeProperties"s;
+
+/** @brief Idle Power Saver configuration sent to the OCCs */
+struct IpsConfig
+{
+    bool enabled;
+    uint8_t enterUtil;
+    uint16_t enterTime; // seconds
+    uint8_t exitUtil;
+    uint16_t exitTime;  // seconds
+};
 
 /** @brief Query the current Hypervisor target
  * @return true if the current Hypervisor target is PowerVM
@@ -246,14 +261,17 @@ class PowerMode : public ModeInterface
     /** @brief PowerMode object to inform occ of changes to mode
      *
      * This object will monitor for changes to the power mode setting.
-     * If a change is detected, and the occ is active, then this object will
-     * notify the OCC of the change.
+     * If a change is detected, then every ChassisObject is given the new
+     * mode/IPS data.  Each chassis sends it to its master OCC.
      *
      * @param[in] modePath - Power Mode dbus path
      * @param[in] ipsPath - Idle Power Saver dbus path
+     * @param[in] event - sd_event unique pointer reference
+     * @param[in] chassisObjs - Manager's chassis map
      */
-    explicit PowerMode(const char* modePath, const char* ipsPath,
-                       EventPtr& event);
+    explicit PowerMode(
+        const char* modePath, const char* ipsPath, EventPtr& event,
+        std::map<chassisID, std::unique_ptr<ChassisObject>>& chassisObjs);
 
     /** @brief Initialize the persistent data with default values
      *
@@ -282,31 +300,23 @@ class PowerMode : public ModeInterface
      */
     bool setMode(const SysPwrMode newMode, const uint16_t oemModeData);
 
-    /** @brief Send mode change command to the master OCC
-     *  @return SUCCESS on success
-     */
-    CmdStatus sendModeChange();
-
-    /** @brief Send Idle Power Saver config data to the master OCC
-     *  @return SUCCESS on success
-     */
-    CmdStatus sendIpsData();
-
-    /** @brief Set the master OCC path
+    /** @brief Give the current mode to the chassis. Each chassis sends it
+     *         to its master OCC when ready.
      *
-     * @param[in]  occPath - hwmon path for master OCC
-     */
-    void setMasterOcc(const std::string& occPath);
-
-    /** @brief Notify object of master OCC state.  If not active, no
-     * commands will be sent to the master OCC
+     *  @param[in] target - if set, only update this chassis
      *
-     * @param[in]  isActive - true when master OCC is active
+     *  @return SUCCESS if every targeted chassis accepted/sent the data
      */
-    void setMasterActive(const bool isActive = true)
-    {
-        masterActive = isActive;
-    };
+    CmdStatus sendModeChange(std::optional<chassisID> target = std::nullopt);
+
+    /** @brief Give the current Idle Power Saver data to the chassis. Each
+     *         chassis sends it to its master OCC when ready.
+     *
+     *  @param[in] target - if set, only update this chassis
+     *
+     *  @return SUCCESS if every targeted chassis accepted/sent the data
+     */
+    CmdStatus sendIpsData(std::optional<chassisID> target = std::nullopt);
 
     /** @brief Starts to monitor for IPS active state change conditions */
     void addIpsWatch();
@@ -333,24 +343,9 @@ class PowerMode : public ModeInterface
      */
     bool isValidMode(const SysPwrMode mode);
 
-    /** @brief If IPS is supported, set flag indicating need to send IPS data */
-    void needToSendIPS()
-    {
-        if (ipsObject)
-        {
-            needToSendIpsData = true;
-        }
-    }
-
   private:
-    /** @brief Pass-through occ path on the bus */
-    std::string path;
-
-    /** @brief OCC instance number */
-    int occInstance;
-
-    /** @brief Object to send commands to the OCC */
-    std::unique_ptr<open_power::occ::OccCommand> occCmd;
+    /** @brief Manager's chassis map (each chassis sends to its master OCC) */
+    std::map<chassisID, std::unique_ptr<ChassisObject>>& chassisObjects;
 
     /** @brief Used to subscribe to dbus IPS property changes **/
     sdbusplus::match ipsMatch;
@@ -359,12 +354,6 @@ class PowerMode : public ModeInterface
     sdbusplus::match defaultsUpdateMatch;
 
     OccPersistData persistedData;
-
-    /** @brief True when the master OCC has been established **/
-    bool masterOccSet;
-
-    /** @brief True when the master OCC is active **/
-    bool masterActive;
 
     /** @brief True when the ecoModes are supported for this system **/
     bool ecoModeSupport = false;
@@ -384,9 +373,6 @@ class PowerMode : public ModeInterface
 
     /** @brief Current state of watching for IPS changes */
     bool watchingIPS = false;
-
-    /** @brief Set at IPS object creation and cleared after sending IPS data */
-    bool needToSendIpsData = false;
 
     /** @brief Object path for IPS on DBUS */
     const char* ipsObjectPath;
@@ -435,6 +421,13 @@ class PowerMode : public ModeInterface
      */
     bool getIPSParms(bool& enabled, uint8_t& enterUtil, uint16_t& enterTime,
                      uint8_t& exitUtil, uint16_t& exitTime);
+
+    /** @brief Get the IPS configuration to give to the chassis
+     *
+     *  @return the IPS configuration, or nullopt if IPS is not allowed (no IPS
+     *          object) or the parameters could not be read
+     */
+    std::optional<IpsConfig> getIpsConfig();
 
     /** Update the Idle Power Saver data on DBus
      *
