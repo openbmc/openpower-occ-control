@@ -174,6 +174,168 @@ void ChassisObject::updateProcAssociations()
     }
 }
 
+CmdStatus ChassisObject::setModeData(SysPwrMode mode, uint16_t oemModeData)
+{
+    modeData = ModeData{mode, oemModeData};
+    modePending = true;
+    return sendPendingData();
+}
+
+CmdStatus ChassisObject::setIpsData(
+    const std::optional<powermode::IpsConfig>& cfg)
+{
+    ipsData = cfg;
+    // No IPS data to send when IPS is not allowed (ECO modes)
+    ipsPending = cfg.has_value();
+    return sendPendingData();
+}
+
+CmdStatus ChassisObject::sendPendingData()
+{
+    if (occObjects.empty() || !getMasterOcc().isCmdReady())
+    {
+        // Nothing to do until the master OCC is ready
+        lg2::debug(
+            "ChassisObject::sendPendingData: chassis{CH} master OCC not ready",
+            "CH", chassis);
+        return CmdStatus::SUCCESS;
+    }
+
+    if (modePending && modeData)
+    {
+        CmdStatus status = sendModeCmd(*modeData);
+        if (status != CmdStatus::SUCCESS)
+        {
+            // IPS data is only sent after a successful mode change, so don't
+            // keep it pending either
+            modePending = false;
+            ipsPending = false;
+            return status;
+        }
+        modePending = false;
+    }
+
+    // IPS data is only sent after a successful mode change
+    if (ipsPending && ipsData)
+    {
+        CmdStatus status = sendIpsCmd(*ipsData);
+        if (status != CmdStatus::SUCCESS)
+        {
+            return status;
+        }
+        ipsPending = false;
+    }
+
+    return CmdStatus::SUCCESS;
+}
+
+CmdStatus ChassisObject::sendModeCmd(const ModeData& data)
+{
+    std::vector<std::uint8_t> cmd, rsp;
+    cmd.reserve(9);
+    cmd.push_back(uint8_t(CmdType::SET_MODE_AND_STATE));
+    cmd.push_back(0x00); // Data Length (2 bytes)
+    cmd.push_back(0x06);
+    cmd.push_back(0x30); // Data (Version)
+    cmd.push_back(uint8_t(OccState::NO_CHANGE));
+    cmd.push_back(uint8_t(data.mode));
+    cmd.push_back(data.oemModeData >> 8);   // Mode Data (Freq Point)
+    cmd.push_back(data.oemModeData & 0xFF); //
+    cmd.push_back(0x00);                    // reserved
+
+    OccObject& master = getMasterOcc();
+    lg2::info(
+        "ChassisObject::sendModeCmd: SET_MODE({MODE},{DATA}) command to chassis{CH} OCC{INST} ({LEN} bytes)",
+        "MODE", uint8_t(data.mode), "DATA", data.oemModeData, "CH", chassis,
+        "INST", master.getOccInstanceID(), "LEN", cmd.size());
+    CmdStatus status = master.sendCmd(cmd, rsp);
+    if (status == CmdStatus::SUCCESS)
+    {
+        if (rsp.size() == 5)
+        {
+            if (RspStatus::SUCCESS != RspStatus(rsp[2]))
+            {
+                lg2::error(
+                    "ChassisObject::sendModeCmd: chassis{CH} SET MODE failed with status {STATUS}",
+                    "CH", chassis, "STATUS", lg2::hex, rsp[2]);
+                dump_hex(rsp);
+                status = CmdStatus::FAILURE;
+            }
+        }
+        else
+        {
+            lg2::error(
+                "ChassisObject::sendModeCmd: chassis{CH} INVALID SET MODE response",
+                "CH", chassis);
+            dump_hex(rsp);
+            status = CmdStatus::FAILURE;
+        }
+    }
+    else
+    {
+        lg2::error(
+            "ChassisObject::sendModeCmd: chassis{CH} SET_MODE FAILED with status={STATUS}",
+            "CH", chassis, "STATUS", lg2::hex, uint8_t(status));
+    }
+
+    return status;
+}
+
+CmdStatus ChassisObject::sendIpsCmd(const powermode::IpsConfig& ips)
+{
+    std::vector<std::uint8_t> cmd, rsp;
+    cmd.reserve(12);
+    cmd.push_back(uint8_t(CmdType::SET_CONFIG_DATA));
+    cmd.push_back(0x00);                 // Data Length (2 bytes)
+    cmd.push_back(0x09);                 //
+    cmd.push_back(0x11);                 // Config Format: IPS Settings
+    cmd.push_back(0x00);                 // Version
+    cmd.push_back(ips.enabled ? 1 : 0);  // IPS Enable
+    cmd.push_back(ips.enterTime >> 8);   // Enter Delay Time
+    cmd.push_back(ips.enterTime & 0xFF); //
+    cmd.push_back(ips.enterUtil);        // Enter Utilization
+    cmd.push_back(ips.exitTime >> 8);    // Exit Delay Time
+    cmd.push_back(ips.exitTime & 0xFF);  //
+    cmd.push_back(ips.exitUtil);         // Exit Utilization
+
+    OccObject& master = getMasterOcc();
+    lg2::info("ChassisObject::sendIpsCmd: SET_CFG_DATA[IPS] "
+              "command to chassis{CH} OCC{INST} ({LEN} bytes)",
+              "CH", chassis, "INST", master.getOccInstanceID(), "LEN",
+              cmd.size());
+    CmdStatus status = master.sendCmd(cmd, rsp);
+    if (status == CmdStatus::SUCCESS)
+    {
+        if (rsp.size() == 5)
+        {
+            if (RspStatus::SUCCESS != RspStatus(rsp[2]))
+            {
+                lg2::error(
+                    "ChassisObject::sendIpsCmd: chassis{CH} SET_CFG_DATA[IPS] failed with status {STATUS}",
+                    "CH", chassis, "STATUS", lg2::hex, rsp[2]);
+                dump_hex(rsp);
+                status = CmdStatus::FAILURE;
+            }
+        }
+        else
+        {
+            lg2::error(
+                "ChassisObject::sendIpsCmd: chassis{CH} INVALID SET_CFG_DATA[IPS] response",
+                "CH", chassis);
+            dump_hex(rsp);
+            status = CmdStatus::FAILURE;
+        }
+    }
+    else
+    {
+        lg2::error(
+            "ChassisObject::sendIpsCmd: chassis{CH} SET_CFG_DATA[IPS] with status={STATUS}",
+            "CH", chassis, "STATUS", lg2::hex, uint8_t(status));
+    }
+
+    return status;
+}
+
 void ChassisObject::collectDumpData(nlohmann::json& data)
 {
     for (auto& obj : occObjects)

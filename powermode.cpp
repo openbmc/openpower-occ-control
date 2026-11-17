@@ -1,5 +1,7 @@
 #include "powermode.hpp"
 
+#include "occ_chassis.hpp"
+
 #include <fcntl.h>
 #include <sys/ioctl.h>
 
@@ -48,10 +50,12 @@ using NotAllowed = sdbusplus::xyz::openbmc_project::Common::Error::NotAllowed;
      (mode == SysPwrMode::EFF_FAVOR_PERF))
 
 // Constructor
-PowerMode::PowerMode(const char* modePath, const char* ipsPath,
-                     EventPtr& event) :
+PowerMode::PowerMode(
+    const char* modePath, const char* ipsPath, EventPtr& event,
+    std::map<chassisID, std::unique_ptr<ChassisObject>>& chassisObjs) :
     ModeInterface(utils::getBus(), modePath,
                   ModeInterface::action::emit_no_signals),
+    chassisObjects(chassisObjs),
     ipsMatch(
         utils::getBus(),
         sdbusplus::match_rules::propertiesChanged(PIPS_PATH, PIPS_INTERFACE),
@@ -61,8 +65,7 @@ PowerMode::PowerMode(const char* modePath, const char* ipsPath,
         sdbusplus::match_rules::propertiesChangedNamespace(
             "/xyz/openbmc_project/inventory", PMODE_DEFAULT_INTERFACE),
         [this](auto& msg) { this->defaultsReady(msg); }),
-    masterOccSet(false), masterActive(false), ipsObjectPath(ipsPath),
-    event(event)
+    ipsObjectPath(ipsPath), event(event)
 {
     // Get supported power modes from entity manager
     if (false == getSupportedModes())
@@ -119,8 +122,6 @@ void PowerMode::createIpsObject()
 
         // Starts watching for IPS state changes.
         addIpsWatch();
-
-        needToSendIpsData = true;
     }
 }
 
@@ -134,35 +135,7 @@ void PowerMode::removeIpsObject()
         lg2::info("removeIpsObject: Deleting IPS object");
         ipsObject.reset(nullptr);
     }
-    needToSendIpsData = false;
 }
-
-// Set the Master OCC
-void PowerMode::setMasterOcc(const std::string& masterOccPath)
-{
-    if (masterOccSet)
-    {
-        if (masterOccPath != path)
-        {
-            lg2::error(
-                "PowerMode::setMasterOcc: Master changed (was OCC{INST}, {PATH})",
-                "INST", occInstance, "PATH", masterOccPath);
-            if (occCmd)
-            {
-                occCmd.reset();
-            }
-        }
-    }
-    path = masterOccPath;
-    occInstance = path.back() - '0';
-    lg2::debug("PowerMode::setMasterOcc(OCC{INST}, {PATH})", "INST",
-               occInstance, "PATH", path);
-    if (!occCmd)
-    {
-        occCmd = std::make_unique<open_power::occ::OccCommand>(path.c_str());
-    }
-    masterOccSet = true;
-};
 
 // Set the state of power mode lock. Writing persistent data via dbus method.
 bool PowerMode::powerModeLock()
@@ -429,116 +402,73 @@ bool PowerMode::updateDbusMode(const SysPwrMode newMode)
     return true;
 }
 
-// Send mode change request to the master OCC
-CmdStatus PowerMode::sendModeChange()
+// Give the current mode to each chassis. Each chassis sends it to its master
+// OCC when that OCC is ready.
+CmdStatus PowerMode::sendModeChange(std::optional<chassisID> target)
 {
-    CmdStatus status;
-
     SysPwrMode newMode;
     uint16_t oemModeData = 0;
     getMode(newMode, oemModeData);
 
-    if (isValidMode(newMode))
-    {
-        if (IS_ECO_MODE(newMode))
-        {
-            // Customer no longer able to enable IPS
-            removeIpsObject();
-        }
-        else
-        {
-            // Customer now able to enable IPS
-            if (!ipsObject)
-            {
-                createIpsObject();
-            }
-            else
-            {
-                if (!watchingIPS)
-                {
-                    // Starts watching for IPS state changes.
-                    addIpsWatch();
-                }
-            }
-        }
-
-        if (!masterActive || !masterOccSet)
-        {
-            // Nothing to do until OCC goes active
-            lg2::debug("PowerMode::sendModeChange: OCC master not active");
-            return CmdStatus::SUCCESS;
-        }
-
-        if (!isPowerVM())
-        {
-            // Mode change is only supported on PowerVM systems
-            lg2::debug(
-                "PowerMode::sendModeChange: MODE CHANGE does not get sent on non-PowerVM systems");
-            return CmdStatus::SUCCESS;
-        }
-
-        std::vector<std::uint8_t> cmd, rsp;
-        cmd.reserve(9);
-        cmd.push_back(uint8_t(CmdType::SET_MODE_AND_STATE));
-        cmd.push_back(0x00); // Data Length (2 bytes)
-        cmd.push_back(0x06);
-        cmd.push_back(0x30); // Data (Version)
-        cmd.push_back(uint8_t(OccState::NO_CHANGE));
-        cmd.push_back(uint8_t(newMode));
-        cmd.push_back(oemModeData >> 8);   // Mode Data (Freq Point)
-        cmd.push_back(oemModeData & 0xFF); //
-        cmd.push_back(0x00);               // reserved
-        lg2::info(
-            "PowerMode::sendModeChange: SET_MODE({MODE},{DATA}) command to OCC{INST} ({LEN} bytes)",
-            "MODE", uint8_t(newMode), "DATA", oemModeData, "INST", occInstance,
-            "LEN", cmd.size());
-        status = occCmd->send(cmd, rsp);
-        if (status == CmdStatus::SUCCESS)
-        {
-            if (rsp.size() == 5)
-            {
-                if (RspStatus::SUCCESS == RspStatus(rsp[2]))
-                {
-                    if (needToSendIpsData)
-                    {
-                        // Successful mode change and IPS is now allowed, so
-                        // send IPS config
-                        sendIpsData();
-                    }
-                }
-                else
-                {
-                    lg2::error(
-                        "PowerMode::sendModeChange: SET MODE failed with status {STATUS}",
-                        "STATUS", lg2::hex, rsp[2]);
-                    dump_hex(rsp);
-                    status = CmdStatus::FAILURE;
-                }
-            }
-            else
-            {
-                lg2::error(
-                    "PowerMode::sendModeChange: INVALID SET MODE response");
-                dump_hex(rsp);
-                status = CmdStatus::FAILURE;
-            }
-        }
-        else
-        {
-            lg2::error(
-                "PowerMode::sendModeChange: SET_MODE FAILED with status={STATUS}",
-                "STATUS", lg2::hex, uint8_t(status));
-        }
-    }
-    else
+    if (!isValidMode(newMode))
     {
         lg2::error(
             "PowerMode::sendModeChange: Unable to set power mode to {MODE}",
             "MODE", newMode);
-        status = CmdStatus::FAILURE;
+        return CmdStatus::FAILURE;
     }
 
-    return status;
+    if (IS_ECO_MODE(newMode))
+    {
+        // Customer no longer able to enable IPS
+        removeIpsObject();
+    }
+    else
+    {
+        // Customer now able to enable IPS
+        if (!ipsObject)
+        {
+            createIpsObject();
+        }
+        else
+        {
+            if (!watchingIPS)
+            {
+                // Starts watching for IPS state changes.
+                addIpsWatch();
+            }
+        }
+    }
+
+    if (!isPowerVM())
+    {
+        // Mode change is only supported on PowerVM systems
+        lg2::debug(
+            "PowerMode::sendModeChange: MODE CHANGE does not get sent on non-PowerVM systems");
+        return CmdStatus::SUCCESS;
+    }
+
+    CmdStatus overall = CmdStatus::SUCCESS;
+    for (auto& [cid, chassisObj] : chassisObjects)
+    {
+        if (target && (*target != cid))
+        {
+            continue;
+        }
+        if (chassisObj->setModeData(newMode, oemModeData) != CmdStatus::SUCCESS)
+        {
+            overall = CmdStatus::FAILURE;
+        }
+    }
+
+    // IPS availability depends on the mode (created/removed above), so tell
+    // the chassis whether it has IPS data to send (or must drop what it has)
+    if (sendIpsData(target) != CmdStatus::SUCCESS)
+    {
+        overall = CmdStatus::FAILURE;
+    }
+
+    return overall;
 }
 
 // Handle IPS changed event (from GUI/Redfish)
@@ -703,15 +633,35 @@ bool PowerMode::updateDbusIPS(const bool enabled, const uint8_t enterUtil,
     return true;
 }
 
-// Send Idle Power Saver config data to the master OCC
-CmdStatus PowerMode::sendIpsData()
+// Get the IPS configuration to give to the chassis.
+// Returns nullopt if IPS is not allowed (no IPS object, e.g. ECO Power Mode)
+// or the IPS parameters could not be read.
+std::optional<IpsConfig> PowerMode::getIpsConfig()
 {
-    if (!masterActive || !masterOccSet)
+    if (!ipsObject)
     {
-        // Nothing to do
-        return CmdStatus::SUCCESS;
+        return std::nullopt;
     }
 
+    IpsConfig cfg;
+    if (!getIPSParms(cfg.enabled, cfg.enterUtil, cfg.enterTime, cfg.exitUtil,
+                     cfg.exitTime))
+    {
+        return std::nullopt;
+    }
+
+    lg2::info(
+        "Idle Power Saver Parameters: enabled:{ENABLE}, enter:{EUTIL}%/{ETIME}s, exit:{XUTIL}%/{XTIME}s",
+        "ENABLE", cfg.enabled, "EUTIL", cfg.enterUtil, "ETIME", cfg.enterTime,
+        "XUTIL", cfg.exitUtil, "XTIME", cfg.exitTime);
+    return cfg;
+}
+
+// Give the Idle Power Saver config data to each chassis. Each chassis sends it
+// to its master OCC when that OCC is ready.  An empty config tells the chassis
+// that there is no IPS data to send (so it clears any data it was holding).
+CmdStatus PowerMode::sendIpsData(std::optional<chassisID> target)
+{
     if (!isPowerVM())
     {
         // Idle Power Saver data is only supported on PowerVM systems
@@ -720,75 +670,28 @@ CmdStatus PowerMode::sendIpsData()
         return CmdStatus::SUCCESS;
     }
 
-    if (!ipsObject)
+    std::optional<IpsConfig> cfg = getIpsConfig();
+    if (!cfg)
     {
         // Idle Power Saver data is not available in Eco Modes
         lg2::info(
-            "PowerMode::sendIpsData: Skipping IPS data due to being in an ECO Power Mode");
-        return CmdStatus::SUCCESS;
+            "PowerMode::sendIpsData: No IPS data to send (ECO Power Mode)");
+        // still need to call setIpsData to notify chassis that IPS is disabled
     }
 
-    bool ipsEnabled;
-    uint8_t enterUtil, exitUtil;
-    uint16_t enterTime, exitTime;
-    getIPSParms(ipsEnabled, enterUtil, enterTime, exitUtil, exitTime);
-
-    lg2::info(
-        "Idle Power Saver Parameters: enabled:{ENABLE}, enter:{EUTIL}%/{ETIME}s, exit:{XUTIL}%/{XTIME}s",
-        "ENABLE", ipsEnabled, "EUTIL", enterUtil, "ETIME", enterTime, "XUTIL",
-        exitUtil, "XTIME", exitTime);
-
-    std::vector<std::uint8_t> cmd, rsp;
-    cmd.reserve(12);
-    cmd.push_back(uint8_t(CmdType::SET_CONFIG_DATA));
-    cmd.push_back(0x00);               // Data Length (2 bytes)
-    cmd.push_back(0x09);               //
-    cmd.push_back(0x11);               // Config Format: IPS Settings
-    cmd.push_back(0x00);               // Version
-    cmd.push_back(ipsEnabled ? 1 : 0); // IPS Enable
-    cmd.push_back(enterTime >> 8);     // Enter Delay Time
-    cmd.push_back(enterTime & 0xFF);   //
-    cmd.push_back(enterUtil);          // Enter Utilization
-    cmd.push_back(exitTime >> 8);      // Exit Delay Time
-    cmd.push_back(exitTime & 0xFF);    //
-    cmd.push_back(exitUtil);           // Exit Utilization
-    lg2::info("PowerMode::sendIpsData: SET_CFG_DATA[IPS] "
-              "command to OCC{INST} ({LEN} bytes)",
-              "INST", occInstance, "LEN", cmd.size());
-    CmdStatus status = occCmd->send(cmd, rsp);
-    if (status == CmdStatus::SUCCESS)
+    CmdStatus overall = CmdStatus::SUCCESS;
+    for (auto& [cid, chassisObj] : chassisObjects)
     {
-        if (rsp.size() == 5)
+        if (target && (*target != cid))
         {
-            if (RspStatus::SUCCESS == RspStatus(rsp[2]))
-            {
-                needToSendIpsData = false;
-            }
-            else
-            {
-                lg2::error(
-                    "PowerMode::sendIpsData: SET_CFG_DATA[IPS] failed with status {STATUS}",
-                    "STATUS", lg2::hex, rsp[2]);
-                dump_hex(rsp);
-                status = CmdStatus::FAILURE;
-            }
+            continue;
         }
-        else
+        if (chassisObj->setIpsData(cfg) != CmdStatus::SUCCESS)
         {
-            lg2::error(
-                "PowerMode::sendIpsData: INVALID SET_CFG_DATA[IPS] response");
-            dump_hex(rsp);
-            status = CmdStatus::FAILURE;
+            overall = CmdStatus::FAILURE;
         }
     }
-    else
-    {
-        lg2::error(
-            "PowerMode::sendIpsData: SET_CFG_DATA[IPS] with status={STATUS}",
-            "STATUS", lg2::hex, uint8_t(status));
-    }
-
-    return status;
+    return overall;
 }
 
 // Print the current values

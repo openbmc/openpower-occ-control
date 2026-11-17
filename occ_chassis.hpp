@@ -9,6 +9,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <set>
 #include <vector>
 
@@ -171,6 +172,34 @@ class ChassisObject
     void updateProcAssociations();
 
     // -----------------------------------------------------------------------
+    // System-wide power mode / IPS data (given by PowerMode)
+    // -----------------------------------------------------------------------
+
+    /** @brief Set the system power mode for this chassis.  The data is kept
+     *         and sent to the master OCC as soon as it is ready (immediately
+     *         if it already is).
+     *
+     *  @param[in] mode        - system power mode
+     *  @param[in] oemModeData - data required by some OEM power modes
+     *
+     *  @return SUCCESS if sent, or if the OCC is not ready yet and the data
+     *          will be sent once it is
+     */
+    CmdStatus setModeData(SysPwrMode mode, uint16_t oemModeData);
+
+    /** @brief Set the Idle Power Saver data for this chassis.  The data is
+     *         kept and sent to the master OCC as soon as it is ready
+     *         (immediately if it already is).
+     *
+     *  @param[in] cfg - IPS configuration, or nullopt if IPS is not allowed
+     *                   (no IPS data will be sent)
+     *
+     *  @return SUCCESS if sent, or if the OCC is not ready yet and the data
+     *          will be sent once it is
+     */
+    CmdStatus setIpsData(const std::optional<powermode::IpsConfig>& cfg);
+
+    // -----------------------------------------------------------------------
     // Dump data collection
     // -----------------------------------------------------------------------
 
@@ -201,6 +230,43 @@ class ChassisObject
         std::unique_ptr<open_power::occ::powermode::PowerMode>& pmode);
 
   private:
+    /** @brief Power mode data to send to the master OCC */
+    struct ModeData
+    {
+        SysPwrMode mode;
+        uint16_t oemModeData;
+    };
+
+    /** @brief Latest system power mode (set by PowerMode) */
+    std::optional<ModeData> modeData;
+
+    /** @brief True when modeData has not yet been sent to the master OCC */
+    bool modePending = false;
+
+    /** @brief Latest IPS data (nullopt when IPS is not allowed) */
+    std::optional<powermode::IpsConfig> ipsData;
+
+    /** @brief True when ipsData has not yet been sent to the master OCC */
+    bool ipsPending = false;
+
+    /** @brief Send any pending mode/IPS data if the master OCC is ready.
+     *
+     *  @return SUCCESS if sent, or if the OCC is not ready yet
+     */
+    CmdStatus sendPendingData();
+
+    /** @brief Send SET_MODE_AND_STATE to the master OCC
+     *
+     *  @param[in] data - mode data to send
+     */
+    CmdStatus sendModeCmd(const ModeData& data);
+
+    /** @brief Send SET_CONFIG_DATA[IPS] to the master OCC
+     *
+     *  @param[in] ips - IPS configuration to send
+     */
+    CmdStatus sendIpsCmd(const powermode::IpsConfig& ips);
+
     /** @brief Callback into Manager when chassis-level active state changes. */
     std::function<void(chassisID, bool)> managerCallback;
 
