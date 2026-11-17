@@ -79,11 +79,9 @@ void OccObject::occDeactivated()
         setSensorValueToNaN();
     }
 
-    if (pmode && isMasterOcc())
-    {
-        // Prevent mode changes
-        pmode->setMasterActive(false);
-    }
+    // Prevent commands (like mode changes) from being sent to this OCC
+    cmdReady = false;
+
     if (safeStateDelayTimer.isEnabled())
     {
         // stop safe delay timer
@@ -179,11 +177,8 @@ bool OccObject::occActive(bool value)
 // Callback handler when a device error is reported.
 void OccObject::deviceError(Error::Descriptor d)
 {
-    if (pmode && isMasterOcc())
-    {
-        // Prevent mode changes
-        pmode->setMasterActive(false);
-    }
+    // Prevent commands (like mode changes) from being sent to this OCC
+    cmdReady = false;
 
     if (d.log)
     {
@@ -259,11 +254,12 @@ void OccObject::occsWentActive()
 {
     CmdStatus status = CmdStatus::SUCCESS;
 
-    // IPS data will get sent automatically after a mode change if the mode
-    // supports it.
-    pmode->needToSendIPS();
-
-    status = pmode->sendModeChange();
+    // The owning chassis sends the system power mode (and IPS data when the
+    // mode supports it) now that the master OCC can accept commands
+    if (activeCallBack)
+    {
+        status = activeCallBack();
+    }
     if (status != CmdStatus::SUCCESS)
     {
         lg2::error(
@@ -448,12 +444,10 @@ void OccObject::occReadStateNow()
                 pcapBoundsUpdated = true;
             }
 
-            if (pmode && isMasterOcc())
+            if (isMasterOcc())
             {
-                // Set the master OCC on the PowerMode object
-                pmode->setMasterOcc(path);
-                // Enable mode changes
-                pmode->setMasterActive();
+                // Master OCC can now accept commands (like mode changes)
+                cmdReady = true;
 
                 // Special processing by master OCC when it goes active
                 occsWentActive();

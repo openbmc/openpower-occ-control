@@ -85,17 +85,22 @@ class OccObject : public Interface
      *  @param[in] resetCallBack - callback handler to invoke for resetting the
      *                             OCC if PLDM is the host communication
      *                             protocol
+     *  @param[in] activeCallBack - callback handler to invoke when this master
+     *                              OCC reaches ACTIVE state and can accept
+     *                              commands. Returns the status of the
+     *                              commands the owner sent as a result.
      */
-    OccObject([[maybe_unused]] EventPtr& event, const char* path,
-              Manager& managerRef,
-              std::unique_ptr<powermode::PowerMode>& powerModeRef,
-              chassisID chassisNum = DEFAULT_CHASSIS,
-              std::function<void(chassisID, bool)> callBack = nullptr,
-              std::function<void(chassisID)> resetCallBack = nullptr) :
+    OccObject(
+        [[maybe_unused]] EventPtr& event, const char* path, Manager& managerRef,
+        [[maybe_unused]] std::unique_ptr<powermode::PowerMode>& powerModeRef,
+        chassisID chassisNum = DEFAULT_CHASSIS,
+        std::function<void(chassisID, bool)> callBack = nullptr,
+        std::function<void(chassisID)> resetCallBack = nullptr,
+        std::function<CmdStatus()> activeCallBack = nullptr) :
         Interface(utils::getBus(), getDbusPath(path).c_str(),
                   Interface::action::defer_emit),
         path(path), chassisCallback(callBack), instance(getInstance(path)),
-        chassis(chassisNum), manager(managerRef), pmode(powerModeRef),
+        chassis(chassisNum), manager(managerRef),
 #ifndef ENABLE_APP_POLL_SUPPORT
         device(event,
                fs::path(DEV_PATH) /
@@ -120,7 +125,7 @@ class OccObject : public Interface
         safeStateDelayTimer(
             sdeventplus::utility::Timer<sdeventplus::ClockId::Monotonic>(
                 sdpEvent, std::bind(&OccObject::safeStateDelayExpired, this))),
-        resetCallBack(resetCallBack)
+        resetCallBack(resetCallBack), activeCallBack(activeCallBack)
     {
         // Announce that we are ready
         this->emit_object_added();
@@ -166,6 +171,14 @@ class OccObject : public Interface
     unsigned int getOccInstanceID()
     {
         return instance;
+    }
+
+    /** @brief True when this OCC has reached ACTIVE state and can accept
+     *         commands (cleared when the OCC is deactivated or has an error)
+     */
+    bool isCmdReady() const
+    {
+        return cmdReady;
     }
 
     /** @brief Gets the OCC dbus object path */
@@ -338,9 +351,6 @@ class OccObject : public Interface
     /** @brief OCC manager object */
     const Manager& manager;
 
-    /** @brief OCC PowerMode object */
-    std::unique_ptr<powermode::PowerMode>& pmode;
-
     /** @brief OCC device object to do bind and unbind */
     OccPollHandler* MyPollHandler = nullptr;
 
@@ -442,6 +452,14 @@ class OccObject : public Interface
     }
 
     std::function<void(chassisID)> resetCallBack = nullptr;
+
+    /** @brief Callback into the owning ChassisObject when this master OCC
+     *  reaches ACTIVE state and is ready to accept commands. */
+    std::function<CmdStatus()> activeCallBack = nullptr;
+
+    /** @brief True once the (master) OCC state is ACTIVE; commands can be sent
+     */
+    bool cmdReady = false;
 
     /** @brief Current throttle reason(s) for this processor */
     uint8_t throttleCause = THROTTLED_NONE;

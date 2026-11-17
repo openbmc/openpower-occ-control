@@ -29,8 +29,8 @@ Key constraints driving the design:
   to accommodate multiple OCCs per chassis later
 - All system-wide data (power mode, IPS, power cap) is broadcast to **every
   active chassis's master OCC**
-- IPS is disabled when there is more than one chassis; it is only allowed on a
-  single-chassis system
+- IPS is sent to every chassis's master OCC, exactly like power mode (IPS is
+  still not sent in ECO power modes)
 - Safe mode is **per-chassis** — when chassis N enters safe mode, other chassis
   continue operating normally
 - PLDM safe mode event does **not** yet carry a chassis identifier; it must be
@@ -72,8 +72,7 @@ BMC
 └── Manager  (occ_manager.hpp)
     │
     ├── PowerMode  (powermode.hpp)
-    │   ├── occCmds[0..MAX_CHASSIS]  OccCommand  ← sends SET_MODE to each chassis master
-    │   └── chassisActive[0..MAX_CHASSIS]
+    │   └── chassisObjects&  ← gives mode/IPS data to each ChassisObject
     │
     ├── PowerCap  (powercap.hpp)
     │   └── chassisOccObjs[0..N]  OccObject*  ← writes power_cap_user hwmon per chassis
@@ -123,7 +122,7 @@ BMC
 /org/open_power/control/chassisN/occ0
 
 /xyz/openbmc_project/control/host0/power_mode      ← PowerMode  (unchanged)
-/xyz/openbmc_project/control/host0/power_ips       ← IPS        (single-chassis only)
+/xyz/openbmc_project/control/host0/power_ips       ← IPS        (unchanged)
 /xyz/openbmc_project/control/host0/power_cap_limits ← PowerCap  (unchanged)
 ```
 
@@ -532,36 +531,118 @@ operating normally.
 
 ---
 
-### Sub-Task 8 — Broadcast power mode, IPS, and power cap to all active chassis
+### Sub-Task 8 — Broadcast power mode and IPS to all chassis
 
-**Status:** `[ ] pending`
+**Status:** `[x] complete`
 
-**Intent:** All system-wide data commands must be sent to the master OCC in
-**every** active chassis. `PowerMode` and `PowerCap` do not hold OCC references
-directly — instead they call an interface on `ChassisObject` to trigger the send
-or write, keeping OCC access encapsulated in `ChassisObject`:
+**Intent:** The system-wide power mode and Idle Power Saver (IPS) data must be
+sent to the master OCC in **every** chassis. `PowerMode` does not hold OCC
+references directly — instead it gives the data to each `ChassisObject`, keeping
+OCC access encapsulated in `ChassisObject`:
 
-- **Power mode** — `PowerMode` calls `chassisObj->sendModeData(...)` for each
-  active chassis; `ChassisObject` forwards the command to its master OCC via
-  `OccCommand`
-- **IPS** — same delegation pattern; **disabled when more than one chassis is
-  present** (IPS is only meaningful for single-chassis systems)
-- **Power cap** — `PowerCap` calls `chassisObj->writePcap(value)` for each
-  active chassis; `ChassisObject` writes to the hwmon sysfs `power_cap_user`
-  file of its master OCC
+- **Power mode** — `PowerMode` calls `chassisObj->setModeData(mode, data)` for
+  each chassis. `ChassisObject` keeps the latest value and sends
+  `SET_MODE_AND_STATE` to its master OCC right away if the OCC is active, or as
+  soon as it becomes ready.
+- **IPS** — same pattern via `chassisObj->setIpsData(cfg)`. IPS is sent to
+  **every** chassis (there is no single-chassis restriction). `PowerMode` owns
+  whether IPS is allowed: in ECO power modes the IPS D-Bus object does not
+  exist, so `PowerMode` passes an empty config and the chassis drops any IPS
+  data it was holding. IPS data is only sent after a successful mode change.
+
+Power cap is handled separately in Sub-Task 8b.
 
 #### PowerMode changes
 
-`PowerMode` currently holds a single `occCmd` (`OccCommand`) and single
+`PowerMode` previously held a single `occCmd` (`OccCommand`) and single
 `masterActive`/`masterOccSet` booleans. These are replaced with a reference to
-`Manager`'s `chassisObjects` map so `sendModeChange()` and `sendIpsData()` can
-iterate active chassis and delegate to each `ChassisObject`.
+`Manager`'s `chassisObjects` map. `sendModeChange(optional<chassisID>)` and
+`sendIpsData(optional<chassisID>)` loop over the chassis (or one chassis when a
+target is given) and hand the data to each `ChassisObject`. `PowerMode` keeps no
+per-chassis state: it does not track which chassis are active and has no
+`needToSendIpsData` flag (the existence of the IPS D-Bus object is the "IPS
+allowed" signal).
 
-IPS object creation is gated on the total **discovered/configured chassis
-count** (`numChassis` or `chassisObjects.size()`) being exactly 1. This prevents
-the D-Bus IPS object from "flickering" (creating and deleting) during boot if
-chassis come online sequentially. `sendIpsData()` is a no-op when more than one
-chassis is present in the system.
+#### Master OCC readiness
+
+`OccObject` has a `cmdReady` flag, set when the master OCC state poll reads
+ACTIVE and cleared in `occDeactivated()` / `deviceError()`. When the master
+reaches ACTIVE, `OccObject::occsWentActive()` invokes its new `activeCallBack`,
+which `Manager::createObjects()` binds to `pmode->sendModeChange(chassis)`. That
+re-gives the current mode and IPS data to that chassis only, so the data is
+re-sent after every OCC reset. If the send fails, the existing `deviceError()`
+recovery is used. A failed mode send also clears the chassis's pending IPS data
+(IPS is only sent after a good mode change); it is re-armed on the next
+activation.
+
+**Expected Outcomes:**
+
+- `PowerMode` no longer owns `occCmd` or per-chassis OCC state;
+  `sendModeChange()` calls `chassisObj->setModeData(...)` and `sendIpsData()`
+  calls `chassisObj->setIpsData(...)` on each chassis
+- `ChassisObject` sends held mode/IPS data to its master OCC when
+  `OccObject::isCmdReady()` (immediately if already active, otherwise when the
+  master goes ACTIVE)
+- IPS data is sent to every chassis; none is sent in ECO power modes
+
+**Todo List:**
+
+_PowerMode:_
+
+1. ~~In `powermode.hpp`, remove `occCmd`, `occInstance`, `masterOccSet`,
+   `masterActive`, `needToSendIpsData`, `setMasterOcc()`, `setMasterActive()`,
+   `needToSendIPS()`; add a reference to `Manager`'s `chassisObjects` map
+   (passed to the constructor)~~ ✓ done
+2. ~~`sendModeChange(optional<chassisID>)` / `sendIpsData(optional<chassisID>)`
+   loop over chassis and call `setModeData()` / `setIpsData()`~~ ✓ done
+3. ~~Add `getIpsConfig()` returning `optional<IpsConfig>` (empty when IPS is not
+   allowed)~~ ✓ done
+4. ~~In `Manager::findAndCreateObjects()`, pass `chassisObjects` to the
+   `PowerMode` constructor; remove the `setMasterOcc()` block in
+   `chassisStatusCallback()`~~ ✓ done
+
+_ChassisObject (mode/IPS send):_
+
+1. ~~Add `setModeData()` / `setIpsData()` that hold the latest data and call
+   `sendPendingData()`~~ ✓ done
+2. ~~`sendPendingData()` sends only when the master OCC `isCmdReady()`; sends
+   mode first, then IPS; a mode failure also clears pending IPS~~ ✓ done
+
+_occ_object:_
+
+1. ~~Replace `pmode->setMasterActive(...)` / `setMasterOcc()` with a `cmdReady`
+   flag (`isCmdReady()`)~~ ✓ done
+2. ~~Add `activeCallBack` (constructor parameter) invoked from
+   `occsWentActive()`; bound in `Manager::createObjects()` to
+   `pmode->sendModeChange(chassis)`~~ ✓ done
+
+**Relevant Context:**
+
+- [`powermode.hpp`](powermode.hpp) — `PowerMode` constructor,
+  `sendModeChange()`, `sendIpsData()`, `getIpsConfig()`, `IpsConfig`
+- [`powermode.cpp`](powermode.cpp) — `sendModeChange()`, `sendIpsData()`,
+  `createIpsObject()` / `removeIpsObject()`
+- [`occ_chassis.hpp`](occ_chassis.hpp) / [`occ_chassis.cpp`](occ_chassis.cpp) —
+  `setModeData()`, `setIpsData()`, `sendPendingData()`
+- [`occ_object.hpp`](occ_object.hpp) / [`occ_object.cpp`](occ_object.cpp) —
+  `cmdReady`, `activeCallBack`, `occsWentActive()`
+- [`occ_manager.cpp`](occ_manager.cpp) — `findAndCreateObjects()`,
+  `createObjects()`
+
+---
+
+### Sub-Task 8b — Broadcast power cap to all active chassis
+
+**Status:** `[ ] pending`
+
+**Intent:** The system power cap must be written to the master OCC in **every**
+active chassis. `PowerCap` does not hold OCC references directly — instead it
+calls an interface on `ChassisObject` to perform the write, keeping OCC access
+encapsulated in `ChassisObject`:
+
+- **Power cap** — `PowerCap` calls `chassisObj->writePcap(value)` for each
+  active chassis; `ChassisObject` writes to the hwmon sysfs `power_cap_user`
+  file of its master OCC
 
 #### PowerCap changes
 
@@ -576,12 +657,6 @@ valid master OCC before attempting access.
 
 **Expected Outcomes:**
 
-- `PowerMode` no longer owns `occCmd` or per-chassis OCC references;
-  `sendModeChange()` iterates active chassis and calls
-  `chassisObj->sendModeData(...)` on each
-- `sendModeChange()` skips chassis where `chassisObj->active` is false
-- IPS object and `sendIpsData()` gated: only active when the total discovered
-  chassis count is exactly 1 (prevents boot flickering)
 - `PowerCap::writeOcc(pcapValue)` iterates active chassis and calls
   `chassisObj->writePcap(value)` on each; `ChassisObject` handles the hwmon path
   and file write
@@ -591,35 +666,11 @@ valid master OCC before attempting access.
 
 **Todo List:**
 
-_PowerMode:_
+_ChassisObject (cap):_
 
-1. In `powermode.hpp`, remove `std::unique_ptr<OccCommand> occCmd`,
-   `int occInstance`, `bool masterOccSet`, `bool masterActive`; add a reference
-   to `Manager`'s `chassisObjects` map
-2. Replace `setMasterOcc(const std::string&)` and `setMasterActive(bool)` with
-   `setChassisActive(chassisID chassis, bool active)` that updates the chassis's
-   active state
-3. In `sendModeChange()`, replace the single `occCmd->send(...)` with a loop
-   over active chassis calling `chassisObj->sendModeData(...)`; log per-chassis
-   success/failure
-4. In `sendIpsData()`, add an early-return guard: if the number of
-   discovered/configured chassis is greater than 1, log and skip (IPS not
-   supported in multi-chassis configuration)
-5. Gate `createIpsObject()` / `removeIpsObject()` on single-chassis-only: when
-   the total discovered chassis count is greater than 1, do not create the IPS
-   object
-6. Update the "master not active" guard in `sendModeChange()` to check that no
-   chassis is active
-7. In `occ_manager.cpp:statusCallBack`, call
-   `pmode->setChassisActive(chassis, true/false)`
-
-_ChassisObject (mode/cap send):_
-
-1. Add `sendModeData(...)` method to `ChassisObject` that forwards the mode
-   command to the master OCC via its `OccCommand`
-2. Add `writePcap(value)` method to `ChassisObject` that writes `power_cap_user`
+1. Add `writePcap(value)` method to `ChassisObject` that writes `power_cap_user`
    to the master OCC's hwmon sysfs path
-3. Add `getPcapBounds()` method to `ChassisObject` that reads the power cap
+2. Add `getPcapBounds()` method to `ChassisObject` that reads the power cap
    bounds from the master OCC's hwmon sysfs path
 
 _PowerCap:_
@@ -632,32 +683,15 @@ _PowerCap:_
    key `1` (first chassis) and its master OCC is not null, then call
    `chassisObjects[1]->getPcapBounds()` to read system-wide bounds
 
-_occ_object.cpp:_
-
-1. Change `pmode->setMasterActive(false)` calls to
-   `pmode->setChassisActive(chassis, false)` and `pmode->setMasterActive()` to
-   `pmode->setChassisActive(chassis, true)`
-
 **Relevant Context:**
 
-- [`powermode.hpp:345-370`](powermode.hpp:345) — private members: `occCmd`,
-  `occInstance`, `masterOccSet`, `masterActive`
-- [`powermode.cpp:141-166`](powermode.cpp:141) — `setMasterOcc()`
-- [`powermode.cpp:434-543`](powermode.cpp:434) — `sendModeChange()`
-- [`powermode.cpp:708-790`](powermode.cpp:708) — `sendIpsData()`
-- [`powermode.cpp:104-136`](powermode.cpp:104) — `createIpsObject()` /
-  `removeIpsObject()`
 - [`powercap.hpp:170-232`](powercap.hpp:170) — `setMasterOccObj`,
   `masterOccObj`, `writeOcc`
 - [`powercap.cpp:257-294`](powercap.cpp:257) — `writeOcc()` — writes single
   hwmon file
 - [`powercap.cpp:218-230`](powercap.cpp:218) — `getPcapFilename()` — reads from
   `masterOccObj`
-- [`occ_object.cpp:93`](occ_object.cpp:93) and
-  [`occ_object.cpp:172`](occ_object.cpp:172) — `setMasterActive` calls
-- [`occ_manager.cpp:345-353`](occ_manager.cpp:345) — `createObjects` master
-  detection
-- [`occ_manager.cpp:1170-1187`](occ_manager.cpp:1170) — `updatePcapBounds()`
+- [`occ_manager.cpp`](occ_manager.cpp) — `Manager::updatePcapBounds()`
 
 ---
 
@@ -711,8 +745,6 @@ The system-wide power mode, IPS, and power cap paths
 - [`occ_pass_through.hpp:42-44`](occ_pass_through.hpp:42) — `PassThrough`
   constructor signature
 - [`occ_pass_through.cpp:24-38`](occ_pass_through.cpp:24) — path derivation
-- [`powermode.cpp:157`](powermode.cpp:157) — `path.back() - '0'` for
-  `occInstance`
 - [`occ_poll_app_handler.cpp:38-39`](occ_poll_app_handler.cpp:38) — path
   construction
 - [`utils.hpp`](utils.hpp) — home for the new `getChassisFromPath()` helper
